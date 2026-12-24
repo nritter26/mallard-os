@@ -722,3 +722,420 @@ func TestPoolZeroRuntimeAllocationsWithDebugPoison(t *testing.T) {
 		t.Fatalf("expected zero runtime allocations, got %f", allocations)
 	}
 }
+
+func newDiagnosticsTestPool(t *testing.T) *Pool {
+	t.Helper()
+
+	pool, err := NewPool(
+		"diagnostics",
+		make([]byte, 1024),
+			     256,
+		      16,
+	)
+	if err != nil {
+		t.Fatalf("NewPool() error = %v", err)
+	}
+
+	return pool
+}
+
+func TestSnapshotAllocationsEmpty(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	written, total := pool.SnapshotAllocations(
+		make([]AllocationInfo, 4),
+	)
+
+	if written != 0 || total != 0 {
+		t.Fatalf("got written=%d total=%d, want 0, 0", written, total)
+	}
+}
+
+func TestSnapshotAllocationsReportsActive(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	handle, err := pool.Allocate("kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := make([]AllocationInfo, 4)
+	written, total := pool.SnapshotAllocations(dst)
+
+	if written != 1 || total != 1 {
+		t.Fatalf("got written=%d total=%d, want 1, 1", written, total)
+	}
+
+	info := dst[0]
+
+	if info.Owner != "kernel" {
+		t.Errorf("owner = %q, want kernel", info.Owner)
+	}
+
+	if info.Block != 0 && info.Block >= uint32(pool.Stats().TotalBlocks) {
+		t.Errorf("invalid block index: %d", info.Block)
+	}
+
+	if info.Size != pool.stats.BlockSize {
+		t.Errorf("size = %d, want %d", info.Size, pool.stats.BlockSize)
+	}
+
+	if info.Generation != handle.generation {
+		t.Errorf("generation = %d, want %d", info.Generation, handle.generation)
+	}
+
+	if info.Handle.ID() != handle.ID() {
+		t.Errorf("snapshot handle ID does not match original")
+	}
+}
+
+func TestSnapshotAllocationsExcludesReleased(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	handle, err := pool.Allocate("kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Release(handle, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	written, total := pool.SnapshotAllocations(
+		make([]AllocationInfo, 4),
+	)
+
+	if written != 0 || total != 0 {
+		t.Fatalf("got written=%d total=%d, want 0, 0", written, total)
+	}
+}
+
+func TestSnapshotAllocationsTruncatesSafely(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	for _, owner := range []string{"kernel", "device", "scheduler"} {
+		if _, err := pool.Allocate(owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dst := make([]AllocationInfo, 2)
+	written, total := pool.SnapshotAllocations(dst)
+
+	if written != 2 || total != 3 {
+		t.Fatalf("got written=%d total=%d, want 2, 3", written, total)
+	}
+}
+
+func TestSnapshotAllocationsNilDestination(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	for _, owner := range []string{"kernel", "device"} {
+		if _, err := pool.Allocate(owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	written, total := pool.SnapshotAllocations(nil)
+
+	if written != 0 || total != 2 {
+		t.Fatalf("got written=%d total=%d, want 0, 2", written, total)
+	}
+}
+
+func TestSnapshotAllocationsReusedSlot(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	first, err := pool.Allocate("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Release(first, "first"); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := pool.Allocate("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := make([]AllocationInfo, 1)
+	written, total := pool.SnapshotAllocations(dst)
+
+	if written != 1 || total != 1 {
+		t.Fatalf("got written=%d total=%d, want 1, 1", written, total)
+	}
+
+	if dst[0].Owner != "second" {
+		t.Errorf("owner = %q, want second", dst[0].Owner)
+	}
+
+	if dst[0].Generation != second.generation {
+		t.Errorf("generation = %d, want %d", dst[0].Generation, second.generation)
+	}
+
+	if dst[0].Generation == first.generation {
+		t.Error("reused allocation retained old generation")
+	}
+}
+
+func TestSnapshotAllocationsHandleCanBeReleased(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	_, err := pool.Allocate("kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := make([]AllocationInfo, 1)
+	written, _ := pool.SnapshotAllocations(dst)
+
+	if written != 1 {
+		t.Fatalf("written = %d, want 1", written)
+	}
+
+	if err := pool.Release(dst[0].Handle, "kernel"); err != nil {
+		t.Fatalf("Release(snapshot handle) error = %v", err)
+	}
+}
+
+func TestSnapshotAllocationsZeroRuntimeAllocations(t *testing.T) {
+	pool := newDiagnosticsTestPool(t)
+
+	if _, err := pool.Allocate("kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	dst := make([]AllocationInfo, 4)
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		written, total := pool.SnapshotAllocations(dst)
+
+		if written != 1 || total != 1 {
+			panic("unexpected snapshot result")
+		}
+	})
+
+	if allocs != 0 {
+		t.Fatalf("SnapshotAllocations allocated %f times per run, want 0", allocs)
+	}
+}
+
+func newHistoryTestPool(t *testing.T, historyCapacity uint32, debugPoison bool) *Pool {
+	t.Helper()
+
+	backing := make([]byte, 1024)
+
+	p, err := NewPoolWithOptions(
+		"history-test",
+		backing,
+		256,
+		16,
+		PoolOptions{
+			HistoryCapacity: historyCapacity,
+			DebugPoison:     debugPoison,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return p
+}
+
+func TestAllocationHistoryRecordsLifecycle(t *testing.T) {
+	p := newHistoryTestPool(t, 8, false)
+
+	handle, err := p.Allocate("test-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.Release(handle, "test-owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	var events [8]AllocationEvent
+	written, total := p.SnapshotHistory(events[:])
+
+	if written != 2 || total != 2 {
+		t.Fatalf("expected 2 events, got written=%d total=%d", written, total)
+	}
+
+	if events[0].Type != EventAllocation {
+		t.Fatal("first event should be allocation")
+	}
+
+	if events[1].Type != EventRelease {
+		t.Fatal("second event should be release")
+	}
+
+	if events[0].Owner != "test-owner" || events[1].Owner != "test-owner" {
+		t.Fatal("owner was not preserved")
+	}
+
+	if events[0].Generation != events[1].Generation {
+		t.Fatal("generation mismatch")
+	}
+}
+
+func TestAllocationHistoryChronologicalOrder(t *testing.T) {
+	p := newHistoryTestPool(t, 8, false)
+
+	for i := 0; i < 3; i++ {
+		handle, err := p.Allocate("owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := p.Release(handle, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var events [8]AllocationEvent
+	written, _ := p.SnapshotHistory(events[:])
+
+	if written != 6 {
+		t.Fatalf("expected 6 events, got %d", written)
+	}
+
+	for i := 1; i < written; i++ {
+		if events[i].Sequence <= events[i-1].Sequence {
+			t.Fatal("event sequence is not increasing")
+		}
+	}
+}
+
+func TestAllocationHistoryOverwritesOldest(t *testing.T) {
+	p := newHistoryTestPool(t, 3, false)
+
+	for i := 0; i < 2; i++ {
+		handle, err := p.Allocate("owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := p.Release(handle, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var events [3]AllocationEvent
+	written, total := p.SnapshotHistory(events[:])
+
+	if written != 3 || total != 3 {
+		t.Fatalf("expected 3 retained events, got written=%d total=%d", written, total)
+	}
+
+	if events[0].Sequence != 2 {
+		t.Fatalf("expected oldest retained sequence 2, got %d", events[0].Sequence)
+	}
+
+	if p.Stats().HistoryDropped != 1 {
+		t.Fatal("expected one overwritten event")
+	}
+}
+
+func TestAllocationHistoryFailureReasons(t *testing.T) {
+	p := newHistoryTestPool(t, 8, false)
+
+	for i := 0; i < 4; i++ {
+		handle, err := p.Allocate("owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = handle
+	}
+
+	_, err := p.Allocate("overflow")
+	if err != ErrPoolEmpty {
+		t.Fatalf("expected ErrPoolEmpty, got %v", err)
+	}
+
+	var events [8]AllocationEvent
+	written, _ := p.SnapshotHistory(events[:])
+
+	found := false
+
+	for i := 0; i < written; i++ {
+		if events[i].Type == EventAllocationFailure &&
+			events[i].Failure == FailurePoolEmpty {
+				found = true
+			}
+	}
+
+	if !found {
+		t.Fatal("pool exhaustion event not recorded")
+	}
+}
+
+func TestAllocationHistoryDisabled(t *testing.T) {
+	p := newHistoryTestPool(t, 0, false)
+
+	handle, err := p.Allocate("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var events [4]AllocationEvent
+	written, total := p.SnapshotHistory(events[:])
+
+	if written != 0 || total != 0 {
+		t.Fatal("disabled history should remain empty")
+	}
+
+	if p.Stats().HistoryCapacity != 0 {
+		t.Fatal("history should have zero capacity")
+	}
+
+	_ = p.Release(handle, "owner")
+}
+
+func TestAllocationHistoryTruncatesSafely(t *testing.T) {
+	p := newHistoryTestPool(t, 8, false)
+
+	handle, err := p.Allocate("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.Release(handle, "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	var events [1]AllocationEvent
+	written, total := p.SnapshotHistory(events[:])
+
+	if written != 1 || total != 2 {
+		t.Fatalf("expected written=1 total=2, got %d/%d", written, total)
+	}
+}
+
+func TestAllocationHistoryZeroRuntimeAllocations(t *testing.T) {
+	p := newHistoryTestPool(t, 8, false)
+
+	handle, err := p.Allocate("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		h, err := p.Allocate("owner")
+		if err != nil {
+			panic(err)
+		}
+
+		if err := p.Release(h, "owner"); err != nil {
+			panic(err)
+		}
+	})
+
+	if allocs != 0 {
+		t.Fatalf("expected zero allocations, got %f", allocs)
+	}
+
+	_ = p.Release(handle, "owner")
+}

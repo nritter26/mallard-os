@@ -29,25 +29,29 @@ type PoolStats struct {
 	FreeMetadataRecords uint64
 	MetadataFailures    uint64
 
-	BorrowCapacity    uint64
-	FreeBorrowRecords uint64
-	ActiveBorrows     uint64
-	PeakBorrows       uint64
-	BorrowFailures    uint64
+	BorrowCapacity      uint64
+	FreeBorrowRecords   uint64
+	ActiveBorrows       uint64
+	PeakBorrows         uint64
+	BorrowFailures      uint64
 
-	QuarantinedBlocks uint64
-	CorruptionEvents  uint64
+	QuarantinedBlocks   uint64
+	CorruptionEvents    uint64
+
+	HistoryCapacity     uint64
+	HistoryCount        uint64
+	HistoryDropped      uint64
 }
 
 type allocationRecord struct {
-	owner      string
-	block      uint32
-	generation uint32
-	active     bool
-	retired    bool
+	owner         string
+	block         uint32
+	generation    uint32
+	active        bool
+	retired       bool
 
 	// Protects concurrent operations through a mutable view
-	accessMu sync.RWMutex
+	accessMu      sync.RWMutex
 
 	activeBorrows uint32
 	readBorrows   uint32
@@ -57,24 +61,28 @@ type allocationRecord struct {
 type Pool struct {
 	mu sync.Mutex
 
-	name      string
-	backing   []byte
-	offset    uintptr
-	blockSize uintptr
-	alignment uintptr
+	name            string
+	backing         []byte
+	offset          uintptr
+	blockSize       uintptr
+	alignment       uintptr
 
-	bitmap  []uint64
-	records []allocationRecord
-	borrows []borrowRecord
+	bitmap          []uint64
+	records         []allocationRecord
+	borrows         []borrowRecord
 
-	stats  PoolStats
-	closed bool
+	stats           PoolStats
+	closed          bool
 
-	poisoned    []uint64
-	quarantined []uint64
+	poisoned        []uint64
+	quarantined     []uint64
 
-	debugPoison   bool
-	poisonPattern byte
+	debugPoison     bool
+	poisonPattern   byte
+
+	history         []AllocationEvent
+	historyNext     uint32
+	historySequence uint64
 }
 
 // PoolOptions configures fixed-capacity pool metadata
@@ -93,6 +101,8 @@ type PoolOptions struct {
 	// PoisonPattern is the byte used to poison released blocks
 	// Zero defaults to 0xDD when DebugPoison is enabled
 	PoisonPattern byte
+
+	HistoryCapacity uint32
 }
 
 // NewPool preserves the original constructor API
@@ -188,6 +198,12 @@ func NewPoolWithOptions(
 		return nil, ErrInvalidBorrowCapacity
 	}
 
+	historyCapacity := uint64(options.HistoryCapacity)
+
+	if historyCapacity > maxInt {
+		return nil, ErrInvalidMetadataCapacity
+	}
+
 	bitmapWords := (blockCount + 63) / 64
 
 	poisonPattern := options.PoisonPattern
@@ -202,15 +218,17 @@ func NewPoolWithOptions(
 		blockSize: blockSize,
 		alignment: alignment,
 
-		bitmap:  make([]uint64, int(bitmapWords)),
-		records: make([]allocationRecord, int(capacity)),
-		borrows: make([]borrowRecord, int(borrowCapacity)),
+		bitmap:        make([]uint64, int(bitmapWords)),
+		records:       make([]allocationRecord, int(capacity)),
+		borrows:       make([]borrowRecord, int(borrowCapacity)),
 
-		poisoned:    make([]uint64, int(bitmapWords)),
-		quarantined: make([]uint64, int(bitmapWords)),
+		poisoned:      make([]uint64, int(bitmapWords)),
+		quarantined:   make([]uint64, int(bitmapWords)),
 
 		debugPoison:   options.DebugPoison,
 		poisonPattern: poisonPattern,
+
+		history:       make([]AllocationEvent, int(historyCapacity)),
 	}
 
 	p.stats = PoolStats{
@@ -222,6 +240,7 @@ func NewPoolWithOptions(
 		FreeMetadataRecords: capacity,
 		BorrowCapacity:      borrowCapacity,
 		FreeBorrowRecords:   borrowCapacity,
+		HistoryCapacity:     historyCapacity,
 	}
 
 	return p, nil
@@ -236,17 +255,57 @@ func (p *Pool) Allocate(owner string) (Handle, error) {
 	defer p.mu.Unlock()
 
 	if p.closed {
+		p.recordEvent(AllocationEvent{
+			Type: EventAllocationFailure,
+			Owner: owner,
+			Failure: FailurePoolClosed,
+		})
 		return Handle{}, ErrPoolClosed
 	}
 
 	block, found, err := p.findFreeBlock()
+
 	if err != nil {
 		p.stats.Failures++
+
+		reason := FailurePoolEmpty
+
+		switch err {
+			case ErrPoolQuarantined:
+				reason = FailurePoolQuarantined
+			case ErrMemoryCorruption:
+				reason = FailureMemoryCorruption
+		}
+
+		p.recordEvent(AllocationEvent{
+			Type:    EventAllocationFailure,
+			Owner:   owner,
+			Failure: reason,
+		})
+
+		if err == ErrMemoryCorruption {
+			p.recordEvent(AllocationEvent{
+				Type:    EventCorruption,
+				Failure: FailureMemoryCorruption,
+			})
+
+			p.recordEvent(AllocationEvent{
+				Type:    EventQuarantine,
+				Failure: FailureMemoryCorruption,
+			})
+		}
+
 		return Handle{}, err
 	}
 
 	if !found {
 		p.stats.Failures++
+
+		p.recordEvent(AllocationEvent{
+			Type: EventAllocationFailure,
+			Owner: owner,
+			Failure: FailurePoolEmpty,
+		})
 		return Handle{}, ErrPoolEmpty
 	}
 
@@ -271,6 +330,13 @@ func (p *Pool) Allocate(owner string) (Handle, error) {
 	if slot < 0 {
 		p.stats.Failures++
 		p.stats.MetadataFailures++
+		p.recordEvent(AllocationEvent{
+			Type: EventMetadataExhausted,
+			Owner: owner,
+			Block: block,
+			HasBlock: true,
+			Failure: FailureMetadataExhausted,
+		})
 		return Handle{}, ErrMetadataExhausted
 	}
 
@@ -293,6 +359,14 @@ func (p *Pool) Allocate(owner string) (Handle, error) {
 	if p.stats.UsedBlocks > p.stats.HighWaterBlocks {
 		p.stats.HighWaterBlocks = p.stats.UsedBlocks
 	}
+
+	p.recordEvent(AllocationEvent{
+		Type:       EventAllocation,
+		Owner:      owner,
+		Block:      block,
+		HasBlock:   true,
+		Generation: record.generation,
+	})
 
 	return Handle{
 		pool:       p,
@@ -327,6 +401,14 @@ func (p *Pool) Release(handle Handle, owner string) error {
 	}
 	p.poisonBlock(record.block)
 	p.setBlock(record.block, false)
+
+	p.recordEvent(AllocationEvent{
+		Type:       EventRelease,
+		Owner:      record.owner,
+		Block:      record.block,
+		HasBlock:   true,
+		Generation: record.generation,
+	})
 
 	record.active = false
 	record.owner = ""
@@ -387,6 +469,20 @@ func (p *Pool) findFreeBlock() (uint32, bool, error) {
 				p.stats.FreeBlocks--
 				p.stats.QuarantinedBlocks++
 				p.stats.CorruptionEvents++
+
+				p.recordEvent(AllocationEvent{
+					Type:     EventCorruption,
+					Block:    blockIndex,
+					HasBlock: true,
+					Failure:  FailureMemoryCorruption,
+				})
+
+				p.recordEvent(AllocationEvent{
+					Type:     EventQuarantine,
+					Block:    blockIndex,
+					HasBlock: true,
+					Failure:  FailureMemoryCorruption,
+				})
 
 				return 0, false, ErrMemoryCorruption
 			}
