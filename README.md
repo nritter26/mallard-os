@@ -2,7 +2,6 @@
   <img src="banner.png" alt="Mallard-OS Banner" width="100%" />
 </p>
 
-
 # Mallard-OS
 
 ### One OS. Multiple Platforms. Go-First by Design.
@@ -11,14 +10,15 @@
 
 Built primarily with Go and TinyGo, Mallard-OS aims to provide a consistent operating environment across different hardware architectures through hardware abstraction, capability-driven device management, modular subsystems, and platform-independent APIs.
 
-The project currently targets the **ESP32-S3**, with ESP32-C3 compatibility as the next development objective.
+The project currently targets the **Seeed XIAO ESP32-S3 N16R8**, with ESP32-C3 compatibility as a future development objective.
 
 > One OS. Multiple platforms. Modular by design. Go-first by default.
 
 **Status:** Work in Progress  
-**Current milestone:** v0.3 — Device Manager  
+**Current development focus:** Kernel foundation and Mallard Memory Subsystem  
 **Primary language:** Go  
-**Initial runtime:** TinyGo 0.44.0
+**Embedded compiler:** TinyGo 0.44.0  
+**Current hardware:** ESP32-S3
 
 ---
 
@@ -52,7 +52,7 @@ Mallard-OS is designed to support multiple hardware platforms over time.
 | Platform | Architecture | Status |
 |---|---|---|
 | Seeed XIAO ESP32-S3 N16R8 | Xtensa LX7 | 🟢 Current target |
-| ESP32-C3 | RISC-V | 🟡 Next target |
+| ESP32-C3 | RISC-V | 🟡 Future target |
 | ESP32 | Xtensa LX6 | 🔵 Planned |
 
 ### Future platforms
@@ -67,20 +67,22 @@ Mallard-OS is designed to support multiple hardware platforms over time.
 
 ### Execution profiles
 
-Two execution profiles are envisioned:
+Two execution profiles are envisioned.
 
 **Embedded Profile**
+
 - Runs directly on supported hardware.
 - Uses an embedded Go runtime such as TinyGo.
 - Provides hardware access through platform implementations.
 - Optimized for constrained resources.
 
 **Hosted Profile**
+
 - Runs as a process on a supported host operating system, initially Linux.
 - Intended for SBCs, development, testing, and potentially application-class hardware.
 - Shares hardware-independent APIs and system logic where practical.
 
-Hosted execution is a future architectural direction, not a current supported feature.
+Hosted execution is a future architectural direction, not a currently supported feature.
 
 ---
 
@@ -97,7 +99,7 @@ Mallard-OS follows a layered architecture that separates applications, operating
                       |
           +-----------+-----------+
           |           |           |
-        Storage    Services    Runtime
+        Memory     Storage     Services
           |           |           |
           +-----------+-----------+
                       |
@@ -117,7 +119,7 @@ Mallard-OS follows a layered architecture that separates applications, operating
 | Layer | Responsibility |
 |---|---|
 | Applications | User-facing applications built for Mallard-OS |
-| OS Subsystems | Storage, networking, logging, monitoring and services |
+| OS Subsystems | Memory, storage, networking, logging, monitoring and services |
 | Device Manager | Device registration, lifecycle and capability discovery |
 | HAL | Hardware-independent interfaces |
 | Drivers | Peripheral and device implementations |
@@ -138,13 +140,13 @@ For example, an application requesting GPIO functionality should not need to kno
 |---|---|---|
 | Go | Primary development language | Active |
 | TinyGo 0.44.0 | Embedded compiler and runtime | Working |
-| ESP32-S3 | Initial hardware platform | Working |
+| ESP32-S3 | Initial hardware platform | Verified |
 | USB Serial/JTAG | Interactive terminal communication | Verified |
 | TinyGo `machine` | Hardware peripheral access | Partially implemented |
 | `cores` scheduler | Experimental multicore scheduling | Untested on hardware |
 | espradio | Wi-Fi and Bluetooth | Planned |
 | lneto | Networking stack | Planned |
-| LittleFS | Persistent filesystem | Untested |
+| LittleFS | Persistent filesystem | Planned |
 | C | Native platform integration | As needed |
 | Python | Host-side tools and automation | Active |
 
@@ -160,7 +162,15 @@ Python is intended for host-side tooling, testing, serial communication, and dev
 
 Mallard-OS has progressed beyond the initial bootloader and terminal stage.
 
-The current implementation includes an interactive shell, command system, hardware abstraction foundation, runtime utilities, and a kernel lifecycle manager.
+The current implementation includes:
+
+- System boot and initialization.
+- Interactive USB serial terminal.
+- Shell execution and command management.
+- Kernel lifecycle management.
+- Hardware abstraction foundations.
+- Runtime utilities.
+- Mallard Memory Subsystem (MSM).
 
 ### v0.1 — Boot and Console
 
@@ -205,6 +215,7 @@ Example terminal session:
 
 ```text
 mallard>
+
 mallard> help
 
 Mallard-OS Commands:
@@ -219,9 +230,6 @@ Mallard-OS v0.2
 Embedded Operating Environment
 Architecture: ESP32-S3
 Runtime: TinyGo
-
-mallard> uptime
-...
 ```
 
 ### Kernel Foundation
@@ -243,40 +251,6 @@ Current functionality:
 - Reverse-order shutdown.
 - Multiple shutdown error aggregation.
 - Concurrent shutdown protection.
-
-Current lifecycle:
-
-```text
-UNINITIALIZED
-      |
-      v
- INITIALIZING
-      |
-      v
-    READY
-      |
-      v
-  STARTING
-      |
-      v
-   RUNNING
-      |
-      v
-  STOPPING
-      |
-      v
-   STOPPED
-```
-
-Failure transitions:
-
-```text
-INITIALIZING ──> FAILED
-
-STARTING ──────> FAILED
-
-STOPPING ──────> FAILED
-```
 
 The kernel manages subsystem lifecycles without requiring individual subsystems to know about one another.
 
@@ -310,6 +284,153 @@ Memory statistics represent runtime heap information, not total physical SRAM, P
 
 ---
 
+## Mallard Memory Subsystem (MSM)
+
+**Status: MSM-01 through MSM-05 implemented; MSM-06 in progress.**
+
+The Mallard Memory Subsystem is being developed to provide explicit, predictable memory management for embedded applications.
+
+Its purpose is to provide controlled memory allocation and ownership without silently falling back to the ordinary Go garbage-collected heap when a managed pool is exhausted.
+
+The design accounts for constrained memory environments, hardware alignment, allocation ownership, and deterministic resource lifecycles.
+
+### Memory domains
+
+| Memory | Intended use |
+|---|---|
+| Internal SRAM | Runtime, stacks and ordinary Go heap |
+| External PSRAM | Large buffers and bulk data |
+| DMA-capable memory | Peripheral DMA buffers |
+| Flash | Firmware and persistent storage |
+| External storage | Files and application data |
+
+Not all memory domains are currently initialized or allocator-integrated on hardware.
+
+### Implemented MSM milestones
+
+| Milestone | Component | Status |
+|---|---|---|
+| MSM-01 | Memory Regions | ✅ Complete |
+| MSM-02 | Ownership Tracking | ✅ Complete |
+| MSM-03 | Memory Pools | ✅ Complete |
+| MSM-04 | Fixed-Capacity Metadata | ✅ Complete |
+| MSM-05 | Scoped Borrowing | ✅ Complete |
+| MSM-06 | Memory Safety Hardening | 🟡 In Progress |
+
+#### MSM-01 — Memory Regions
+
+Introduces the foundation for representing different memory regions.
+
+Implemented:
+
+- Memory region definitions.
+- Region types and capability flags.
+- Region registration.
+- Capacity and reservation validation.
+- Alignment validation.
+- Base-address validation.
+- Region metadata management.
+
+#### MSM-02 — Ownership Tracking
+
+Introduces explicit ownership tracking for managed allocations.
+
+Implemented:
+
+- Allocation ownership metadata.
+- Region association.
+- Allocation size and alignment metadata.
+- Allocation state tracking.
+- Wrong-owner protection.
+- Double-release protection.
+- Active allocation tracking.
+
+#### MSM-03 — Memory Pools
+
+Introduces fixed-block memory pools backed by caller-provided memory.
+
+Implemented:
+
+- Fixed-block allocation.
+- Block release.
+- Allocation ownership validation.
+- Pool exhaustion handling.
+- Allocation statistics.
+- High-water usage tracking.
+- Pool lifecycle management.
+
+Pool exhaustion returns an error rather than silently allocating from the Go garbage-collected heap.
+
+#### MSM-04 — Fixed-Capacity Metadata
+
+Introduces bounded allocation metadata to reduce runtime allocation overhead.
+
+Implemented:
+
+- Fixed-capacity allocation records.
+- Bitmap-based block tracking.
+- Generation-based handles.
+- Metadata exhaustion reporting.
+- Reusable metadata slots.
+- Cross-pool handle validation.
+- Runtime allocation tests.
+
+The objective is to avoid dynamically allocating bookkeeping structures during normal pool allocation and release operations.
+
+#### MSM-05 — Scoped Borrowing
+
+Introduces controlled access to allocated memory.
+
+Implemented:
+
+- Read-only borrowing.
+- Exclusive mutable borrowing.
+- Multiple simultaneous read-only borrows.
+- Read/write conflict protection.
+- Borrow lifetime validation.
+- Expired-view detection.
+- Panic-safe borrow cleanup.
+- Fixed-capacity borrow metadata.
+- Release protection during active borrows.
+- Borrow usage statistics.
+
+The API provides controlled read and write operations rather than exposing unrestricted mutable backing memory through the new borrowing interface.
+
+### MSM design objectives
+
+The subsystem is being developed around the following principles:
+
+- **RAII / scoped borrowing:** Make returning memory automatic where the language permits.
+- **Pool exhaustion handling:** Never silently allocate from the GC heap when a managed pool runs out.
+- **Ownership tracking:** Prevent double returns and use-after-release.
+- **Alignment:** Ensure allocations satisfy SRAM and hardware alignment requirements.
+- **High-water metrics:** Track peak usage and allocation failures.
+- **Bounded metadata:** Avoid unbounded bookkeeping allocations during runtime operations.
+- **Explicit lifecycles:** Make allocation, borrowing, release, and pool shutdown behavior predictable.
+
+### Future memory work
+
+Planned investigation and implementation includes:
+
+- Additional memory safety hardening.
+- Debug poisoning after release.
+- Hardware-specific memory region discovery.
+- ESP32-S3 PSRAM initialization and integration.
+- DMA-capable allocation.
+- Hardware-specific alignment validation.
+- Platform-specific memory allocators.
+- Scoped allocation helpers where supported by Go/TinyGo.
+
+TinyGo remains responsible for ordinary Go-managed memory and garbage collection.
+
+The MSM is a separate managed-memory layer, not a replacement garbage collector.
+
+For ESP32-S3, ESP-IDF capability-based allocation APIs are being considered. PSRAM initialization, allocator integration, DMA compatibility, and TinyGo runtime constraints must be verified before implementation.
+
+**The objective is to provide Go-facing memory APIs without requiring application developers to write C.**
+
+---
+
 ## Project Structure
 
 The repository is evolving toward a modular architecture.
@@ -327,10 +448,12 @@ mallard-os/
 │   ├── boot/
 │   ├── cmd/
 │   ├── console/
+│   ├── device/
 │   ├── drivers/
 │   ├── hal/
 │   ├── kernel/
 │   ├── logger/
+│   ├── memory/
 │   ├── runtime/
 │   └── shell/
 │
@@ -358,34 +481,6 @@ The long-term architecture separates:
 The repository will migrate toward this structure incrementally.
 
 Existing working components will not be rewritten simply to match a proposed directory layout.
-
----
-
-## Memory Architecture
-
-Memory management is an important part of the long-term design.
-
-Mallard-OS must support platforms with different memory configurations without exposing unnecessary hardware details to applications.
-
-Planned memory domains:
-
-| Memory | Intended use |
-|---|---|
-| Internal SRAM | Runtime, stacks and ordinary Go heap |
-| External PSRAM | Large buffers and bulk data |
-| DMA-capable memory | Peripheral DMA buffers |
-| Flash | Firmware and persistent storage |
-| External storage | Files and application data |
-
-TinyGo remains responsible for ordinary Go-managed memory and garbage collection.
-
-External memory allocation may eventually use native platform allocators behind Go interfaces.
-
-For ESP32-S3, ESP-IDF capability-based allocation APIs are being considered.
-
-However, PSRAM initialization, allocator integration, DMA compatibility, and TinyGo runtime constraints must be verified before implementation.
-
-**The objective is to provide Go-facing memory APIs without requiring application developers to write C.**
 
 ---
 
@@ -436,8 +531,8 @@ Mallard-OS is developed incrementally, with each milestone introducing a new sys
 |---|---|---|---|
 | v0.1 | Boot | Hardware initialization and USB terminal | ✅ Complete |
 | v0.2 | Shell | Parser, registry, dispatch and built-in commands | ✅ Complete |
-| v0.3 | Device Manager | Device lifecycle and capability discovery | 🟡 Next |
-| v0.4 | Memory Manager | Memory-region APIs and statistics | 🔵 Planned |
+| v0.3 | Device Manager | Device lifecycle and capability discovery | 🟡 In Progress |
+| v0.4 | Memory Manager | Memory-region APIs, pools and ownership | 🟡 In Progress |
 | v0.5 | Storage | Block-device abstraction and filesystem backend | 🔵 Planned |
 | v0.6 | VFS | Unified filesystem interface | 🔵 Planned |
 | v0.7 | Task Management | Task lifecycle and runtime integration | 🔵 Planned |
@@ -448,11 +543,11 @@ Mallard-OS is developed incrementally, with each milestone introducing a new sys
 
 Future milestones will investigate RP2040/RP2350, STM32, and hosted Linux support.
 
-### Current milestone: v0.3 — Device Manager
+### Current development focus
 
-The next development stage focuses on introducing a centralized device management system.
+**Kernel foundation, Device Manager, and Mallard Memory Subsystem.**
 
-Planned functionality:
+The Device Manager development stage focuses on:
 
 1. Device identity and lifecycle states.
 2. Required and optional device registration.
@@ -462,15 +557,14 @@ Planned functionality:
 6. Integration with existing USB console and GPIO implementations.
 7. Shell commands for inspecting registered devices.
 
-Acceptance criteria:
+The Memory Manager development stage focuses on:
 
-- Existing ESP32-S3 firmware continues to build and boot.
-- Existing shell commands remain functional.
-- USB console and GPIO devices can register through the new design.
-- Optional device failures do not prevent boot.
-- Required device failures follow an explicit boot-failure policy.
-- Registered devices and capabilities are visible through the shell.
-- Hardware-independent device manager logic has host-side tests.
+1. Memory region registration and capabilities.
+2. Allocation ownership and lifecycle.
+3. Fixed-capacity pools.
+4. Scoped memory borrowing.
+5. Alignment and safety guarantees.
+6. Hardware-specific memory integration.
 
 ---
 
@@ -482,7 +576,7 @@ Mallard-OS uses a combination of host-side testing and physical hardware verific
 
 Hardware-independent components are tested using Go's testing framework.
 
-Current focus:
+Current testing focus:
 
 - Kernel lifecycle.
 - Subsystem registration.
@@ -492,40 +586,68 @@ Current focus:
 - Concurrency.
 - Shell parsing.
 - Command registration and dispatch.
+- Memory region validation.
+- Ownership tracking.
+- Pool allocation and release.
+- Borrowing and lifetime validation.
 
-Run tests:
-
-```bash
-go test ./...
-```
-
-Run kernel tests:
+Run the project's configured test suite:
 
 ```bash
-go test ./internal/kernel/... -v
+make test
 ```
 
-Run race detection:
+Run memory subsystem tests:
+
+```bash
+go test -count=1 ./internal/memory
+```
+
+Run memory race detection:
+
+```bash
+go test -count=1 -race ./internal/memory
+```
+
+Run kernel race detection:
 
 ```bash
 go test -race ./internal/kernel/...
 ```
 
-### 2. Hardware testing
+### 2. Firmware build
+
+Build the ESP32-S3 firmware using TinyGo:
+
+```bash
+make build
+```
+
+The firmware build verifies compatibility with the configured embedded target.
+
+### 3. Hardware testing
 
 Hardware-dependent functionality must be verified on actual development boards.
 
-Testing priorities:
+Current hardware verification includes:
 
-- USB Serial/JTAG.
+- ESP32-S3 boot.
+- USB Serial/JTAG terminal.
+- Interactive shell.
+- Built-in commands.
+- Firmware flashing and startup.
+
+Further testing priorities:
+
 - GPIO.
 - Multicore scheduling.
 - PSRAM.
 - Flash storage.
 - Wi-Fi.
 - TLS.
+- DMA memory.
 
-### 3. Host-side automation
+### 4. Host-side automation
 
 Python tooling will provide:
 
@@ -623,8 +745,6 @@ Architectural decisions should be introduced when they solve actual problems, no
 
 ## Project Status
 
-**Current development focus:** Kernel foundation and Device Manager architecture.
-
 | Component | Status |
 |---|---|
 | ESP32-S3 boot | ✅ Complete |
@@ -635,10 +755,16 @@ Architectural decisions should be introduced when they solve actual problems, no
 | Built-in commands | ✅ Complete |
 | HAL foundation | 🟡 In Progress |
 | GPIO | 🟡 In Progress |
-| Kernel lifecycle | 🟡 In Progress |
+| Kernel lifecycle | 🟡 Implemented |
 | Lifecycle concurrency tests | ✅ Passing |
-| Device Manager | 🔵 Next |
-| Memory Manager | 🔵 Planned |
+| Device Manager | 🟡 In Progress |
+| MSM memory regions | ✅ Implemented |
+| MSM ownership tracking | ✅ Implemented |
+| MSM memory pools | ✅ Implemented |
+| MSM fixed-capacity metadata | ✅ Implemented |
+| MSM scoped borrowing | ✅ Implemented |
+| MSM safety hardening | 🟡 In Progress |
+| PSRAM integration | 🔵 Planned |
 | Persistent filesystem | 🔵 Planned |
 | Task management | 🔵 Planned |
 | Service supervision | 🔵 Planned |
@@ -651,7 +777,7 @@ Architectural decisions should be introduced when they solve actual problems, no
 
 Project documentation and implementation notes:
 
-- `MallardOS.md` — Project overview and current implementation notes.
+- `MallardOS.md` — Project overview and architecture.
 - `Progress.md` — Development progress and completed work.
 - `docs/` — Architecture, implementation decisions, and development documentation.
 
@@ -667,7 +793,7 @@ Starting with an ESP32-S3, the project aims to grow into a portable foundation f
 
 The goal is not simply to run Go applications on an ESP32.
 
-**The goal is to build an operating environment with its own kernel foundation, device management, hardware abstraction, runtime integration, services, terminal, and application architecture.**
+**The goal is to build an operating environment with its own kernel foundation, device management, hardware abstraction, memory architecture, runtime integration, services, terminal, and application architecture.**
 
 ### One OS. Multiple Platforms. Go-First by Design.
 
