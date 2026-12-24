@@ -20,7 +20,7 @@ func Uptime(io shell.CommandIO, args []string) error {
 
 	if err := io.Println(
 		"  Running: " +
-		formatDuration(hours, minutes, seconds),
+			formatDuration(hours, minutes, seconds),
 	); err != nil {
 		return err
 	}
@@ -32,8 +32,8 @@ func Uptime(io shell.CommandIO, args []string) error {
 
 func formatDuration(hours, minutes, seconds int) string {
 	return twoDigits(hours) + ":" +
-	twoDigits(minutes) + ":" +
-	twoDigits(seconds)
+		twoDigits(minutes) + ":" +
+		twoDigits(seconds)
 }
 
 func twoDigits(value int) string {

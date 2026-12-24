@@ -2,10 +2,10 @@ package kernel
 
 import (
 	"errors"
-	"testing"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 )
 
@@ -90,7 +90,7 @@ func TestRegisterDuplicateSubsystem(t *testing.T) {
 
 	if !errors.Is(err, ErrDuplicateSubsystem) {
 		t.Fatalf("Register() error = %v, want %v",
-			 err, ErrDuplicateSubsystem)
+			err, ErrDuplicateSubsystem)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestRegisterNilSubsystem(t *testing.T) {
 
 	if err := k.Register(nil); !errors.Is(err, ErrInvalidSubsystem) {
 		t.Fatalf("Register() error = %v, want %v",
-			 err, ErrInvalidSubsystem)
+			err, ErrInvalidSubsystem)
 	}
 }
 
@@ -111,7 +111,7 @@ func TestRegisterAfterInitialization(t *testing.T) {
 
 	if !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("Register() error = %v, want %v",
-			 err, ErrInvalidState)
+			err, ErrInvalidState)
 	}
 }
 
@@ -164,13 +164,13 @@ func TestSubsystemInitializationOrder(t *testing.T) {
 
 	if len(order) != len(subsystems) {
 		t.Fatalf("initialized %d subsystems, want %d",
-			 len(order), len(subsystems))
+			len(order), len(subsystems))
 	}
 
 	for i, name := range subsystems {
 		if order[i] != name {
 			t.Fatalf("initialization order[%d] = %s, want %s",
-				 i, order[i], name)
+				i, order[i], name)
 		}
 	}
 }
@@ -258,7 +258,7 @@ func TestInitializationStopsOnFailure(t *testing.T) {
 	for i, name := range expected {
 		if order[i] != name {
 			t.Fatalf("initialization order[%d] = %s, want %s",
-				 i, order[i], name)
+				i, order[i], name)
 		}
 	}
 
@@ -313,7 +313,7 @@ func TestShutdownReverseOrder(t *testing.T) {
 	for i, name := range expected {
 		if order[i] != name {
 			t.Fatalf("shutdown order[%d] = %s, want %s",
-				 i, order[i], name)
+				i, order[i], name)
 		}
 	}
 }
@@ -326,7 +326,7 @@ func TestShutdownBeforeStart(t *testing.T) {
 
 	if !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("Shutdown() error = %v, want %v",
-			 err, ErrInvalidState)
+			err, ErrInvalidState)
 	}
 }
 
@@ -400,10 +400,10 @@ type mockSubsystem struct {
 	startFailed bool
 	initialized bool
 	startCalled bool
-	order *[]string
-	stopFailed bool
-	stopCalled bool
-	stopOrder *[]string
+	order       *[]string
+	stopFailed  bool
+	stopCalled  bool
+	stopOrder   *[]string
 }
 
 func (m *mockSubsystem) Name() string {
@@ -450,9 +450,9 @@ func (m *mockSubsystem) Stop() error {
 
 type blockingSubsystem struct {
 	stopCalls atomic.Int32
-	entered chan struct{}
-	release chan struct{}
-	once sync.Once
+	entered   chan struct{}
+	release   chan struct{}
+	once      sync.Once
 }
 
 func (b *blockingSubsystem) Name() string {
@@ -508,9 +508,9 @@ func TestConcurrentShutdown(t *testing.T) {
 
 	// Wait until the first shutdown reaches Stop()
 	select {
-		case <-subsystem.entered:
-		case <-time.After(time.Second):
-			t.Fatal("first shutdown did not reach Stop()")
+	case <-subsystem.entered:
+	case <-time.After(time.Second):
+		t.Fatal("first shutdown did not reach Stop()")
 	}
 
 	// Attempt a second shutdown while the first is blocked
@@ -521,12 +521,12 @@ func TestConcurrentShutdown(t *testing.T) {
 	var secondErr error
 
 	select {
-		case secondErr = <-secondDone:
-		case <-time.After(time.Second):
-			close(subsystem.release)
-			<-firstDone
-			<-secondDone
-			t.Fatal("second shutdown did not return")
+	case secondErr = <-secondDone:
+	case <-time.After(time.Second):
+		close(subsystem.release)
+		<-firstDone
+		<-secondDone
+		t.Fatal("second shutdown did not return")
 	}
 
 	close(subsystem.release)
@@ -537,7 +537,7 @@ func TestConcurrentShutdown(t *testing.T) {
 
 	if !errors.Is(secondErr, ErrInvalidState) {
 		t.Fatalf("second Shutdown() error = %v, want %v",
-			 secondErr, ErrInvalidState)
+			secondErr, ErrInvalidState)
 	}
 
 	if got := subsystem.stopCalls.Load(); got != 1 {

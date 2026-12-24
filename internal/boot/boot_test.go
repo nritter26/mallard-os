@@ -6,15 +6,14 @@ import (
 )
 
 type mockStep struct {
-	name string
-	failed bool
+	name    string
+	failed  bool
 	started bool
 }
 
 func (m *mockStep) Name() string {
 	return m.name
 }
-
 
 func (m *mockStep) Init() error {
 	m.started = true
@@ -46,7 +45,7 @@ func TestBootFailure(t *testing.T) {
 	runtime := &mockStep{name: "Runtime"}
 	hal := &mockStep{name: "HAL", failed: true}
 	kernel := &mockStep{name: "Kernel"}
-	
+
 	manager := NewManager(runtime, hal, kernel)
 
 	if err := manager.Run(); err == nil {
@@ -57,4 +56,3 @@ func TestBootFailure(t *testing.T) {
 		t.Fatal("kernel stared despite HAL failure")
 	}
 }
-

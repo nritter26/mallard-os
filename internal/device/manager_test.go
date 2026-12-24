@@ -6,17 +6,17 @@ import (
 )
 
 type mockDevice struct {
-	name string
+	name       string
 	deviceType Type
-	required bool
-	initErr error
-	initCalls int
+	required   bool
+	initErr    error
+	initCalls  int
 }
 
-func(d *mockDevice) Name() string {return d.name}
-func(d *mockDevice) Type() Type {return (d.deviceType)}
-func(d *mockDevice) Required() bool {return (d.required)}
-func(d *mockDevice) Init() error{
+func (d *mockDevice) Name() string   { return d.name }
+func (d *mockDevice) Type() Type     { return (d.deviceType) }
+func (d *mockDevice) Required() bool { return (d.required) }
+func (d *mockDevice) Init() error {
 	d.initCalls++
 	return d.initErr
 }
@@ -196,7 +196,7 @@ func TestInitializeRegistrationOrder(t *testing.T) {
 
 type mockStoppableDevice struct {
 	*mockDevice
-	stopErr error
+	stopErr   error
 	stopCalls int
 	stopOrder *[]string
 }
@@ -384,7 +384,7 @@ func TestConcurrentInitialize(t *testing.T) {
 
 	dev := &blockingDevice{
 		mockDevice: &mockDevice{
-			name: "console",
+			name:     "console",
 			required: true,
 		},
 		started: make(chan struct{}),
@@ -397,7 +397,7 @@ func TestConcurrentInitialize(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <-m.Initialize()
+		done <- m.Initialize()
 	}()
 
 	<-dev.started
@@ -420,7 +420,7 @@ func TestShutdownDuringInitialization(t *testing.T) {
 
 	dev := &blockingDevice{
 		mockDevice: &mockDevice{
-			name: "console",
+			name:     "console",
 			required: true,
 		},
 		started: make(chan struct{}),
@@ -460,9 +460,9 @@ func TestGetDevice(t *testing.T) {
 	m := NewManager()
 
 	dev := &mockDevice{
-		name: "console",
+		name:       "console",
 		deviceType: TypeSerial,
-		required: true,
+		required:   true,
 	}
 
 	if err := m.Register(dev); err != nil {
@@ -546,14 +546,14 @@ func TestGetDeviceState(t *testing.T) {
 }
 
 type capabilityTestDevice struct {
-	name string
+	name         string
 	capabilities []Capability
 }
 
-func(d *capabilityTestDevice) Name() string { return d.name }
-func(d *capabilityTestDevice) Type() Type { return TypeGPIO }
-func(d *capabilityTestDevice) Init() error { return nil }
-func(d *capabilityTestDevice) Required() bool { return false }
+func (d *capabilityTestDevice) Name() string   { return d.name }
+func (d *capabilityTestDevice) Type() Type     { return TypeGPIO }
+func (d *capabilityTestDevice) Init() error    { return nil }
+func (d *capabilityTestDevice) Required() bool { return false }
 
 func (d *capabilityTestDevice) Capabilities() []Capability {
 	return d.capabilities

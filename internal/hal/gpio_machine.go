@@ -7,7 +7,7 @@ type machineGPIOPin struct {
 }
 
 func NewMachinePin(pin machine.Pin) GPIOPin {
-	return machineGPIOPin {
+	return machineGPIOPin{
 		pin: pin,
 	}
 }

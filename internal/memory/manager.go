@@ -6,15 +6,15 @@ import (
 )
 
 var (
-	ErrEmptyRegionName = errors.New("memory region name cannot be empty")
-	ErrDuplicateRegion = errors.New("memory region already registered")
+	ErrEmptyRegionName       = errors.New("memory region name cannot be empty")
+	ErrDuplicateRegion       = errors.New("memory region already registered")
 	ErrInvalidRegionCapacity = errors.New("available memory exceeds total capacity")
 )
 
 type Manager struct {
-	mu sync.RWMutex
+	mu      sync.RWMutex
 	regions map[string]Region
-	order []string
+	order   []string
 }
 
 func NewManager() *Manager {

@@ -1,16 +1,17 @@
 //go:build tinygo
+
 package device
 
 import "mallard-os/internal/hal"
 
 type GPIOAdapter struct {
-	gpio *hal.GPIODevice
+	gpio     *hal.GPIODevice
 	required bool
 }
 
 func NewGPIOAdapter(gpio *hal.GPIODevice, required bool) *GPIOAdapter {
 	return &GPIOAdapter{
-		gpio: gpio,
+		gpio:     gpio,
 		required: required,
 	}
 }
@@ -38,13 +39,13 @@ func (a *GPIOAdapter) Capabilities() []Capability {
 }
 
 type USBConsoleAdapter struct {
-	console *hal.USBConsole
+	console  *hal.USBConsole
 	required bool
 }
 
 func NewUSBConsoleAdapter(console *hal.USBConsole, required bool) *USBConsoleAdapter {
 	return &USBConsoleAdapter{
-		console: console,
+		console:  console,
 		required: required,
 	}
 }

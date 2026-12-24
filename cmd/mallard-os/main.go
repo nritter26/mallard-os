@@ -1,23 +1,23 @@
 package main
 
 import (
-	"time"
 	"machine"
+	"time"
 
 	commands "mallard-os/internal/commands"
-	mallardruntime "mallard-os/internal/runtime"
-	"mallard-os/internal/kernel"
 	"mallard-os/internal/console"
-	"mallard-os/internal/hal"
-	"mallard-os/internal/logger"
-	"mallard-os/internal/shell"
 	"mallard-os/internal/device"
+	"mallard-os/internal/hal"
+	"mallard-os/internal/kernel"
+	"mallard-os/internal/logger"
 	"mallard-os/internal/memory"
+	mallardruntime "mallard-os/internal/runtime"
+	"mallard-os/internal/shell"
 )
 
 func main() {
 
-	// Initialize run time clock
+	// Initialize runtime clock
 	mallardruntime.Initialize()
 
 	time.Sleep(3 * time.Second)
@@ -37,7 +37,7 @@ func main() {
 	led := hal.NewGPIO(
 		"status-led",
 		hal.NewMachinePin(machine.GPIO21),
-			   hal.PinOutput,
+		hal.PinOutput,
 	)
 
 	// Register hardware devices with Device Manager
@@ -56,7 +56,6 @@ func main() {
 	}
 
 	// Register Memory Manager
-
 	memoryManager := memory.NewManager()
 
 	// Initialize Mallard-OS kernel
@@ -74,6 +73,7 @@ func main() {
 	}
 
 	registry := shell.NewRegistry()
+
 	if err := commands.Register(registry); err != nil {
 		log.Log(logger.ERROR, "Command registration failed: "+err.Error())
 		for {
@@ -95,7 +95,6 @@ func main() {
 
 	if err := mallardKernel.Initialize(); err != nil {
 		log.Log(logger.ERROR, "Kernel initialization failed: "+err.Error())
-
 		for {
 			time.Sleep(time.Second)
 		}
@@ -108,7 +107,6 @@ func main() {
 
 	if err := machine.SetCPUFrequency(160_000_000); err != nil {
 		log.Log(logger.ERROR, "Failed to set CPU frequency")
-
 		for {
 			time.Sleep(time.Second)
 		}
@@ -117,7 +115,6 @@ func main() {
 	freq, err := machine.GetCPUFrequency()
 	if err != nil {
 		log.Log(logger.ERROR, "Failed to read CPU frequency")
-
 		for {
 			time.Sleep(time.Second)
 		}
@@ -135,13 +132,15 @@ func main() {
 	// Start kernel
 	if err := mallardKernel.Start(); err != nil {
 		log.Log(logger.ERROR, "Kernel startup failed: "+err.Error())
-
 		for {
 			time.Sleep(time.Second)
 		}
 	}
 
 	log.Log(logger.INFO, "Mallard-OS kernel running")
+
+	// Diagnostic: inspect ESP32-S3 MSPI registers
+	dumpMSPIRegisters()
 
 	// Main system loop
 	lastBlink := time.Now()

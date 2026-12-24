@@ -9,9 +9,9 @@ func TestRegisterRegion(t *testing.T) {
 	manager := NewManager()
 
 	region := Region{
-		Name: "internal-sram",
-		Type: RegionInternalRAM,
-		Total: 512 * 1024,
+		Name:      "internal-sram",
+		Type:      RegionInternalRAM,
+		Total:     512 * 1024,
 		Available: 256 * 1024,
 	}
 
@@ -88,14 +88,14 @@ func TestRegisterInvalidRegionCapacity(t *testing.T) {
 	manager := NewManager()
 
 	err := manager.Register(Region{
-		Name: "invalid-region",
-		Type: RegionInternalRAM,
-		Total: 1024,
+		Name:      "invalid-region",
+		Type:      RegionInternalRAM,
+		Total:     1024,
 		Available: 2048,
 	})
 
 	if !errors.Is(err, ErrInvalidRegionCapacity) {
 		t.Errorf("Register() error = %v, want %v",
-			 err, ErrInvalidRegionCapacity)
+			err, ErrInvalidRegionCapacity)
 	}
 }

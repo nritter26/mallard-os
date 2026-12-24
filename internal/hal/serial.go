@@ -7,10 +7,10 @@ import (
 
 var (
 	ErrConsoleNotInitialized = errors.New("console not initialized")
-	ErrNoData = errors.New("no data available")
+	ErrNoData                = errors.New("no data available")
 )
 
-type USBConsole struct{
+type USBConsole struct {
 	initialized bool
 }
 
@@ -26,7 +26,7 @@ func (s *USBConsole) Name() string {
 
 func (s *USBConsole) Init() error {
 	if err := machine.Serial.Configure(machine.UARTConfig{}); err != nil {
-	    return err
+		return err
 	}
 	s.initialized = true
 

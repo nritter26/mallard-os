@@ -54,14 +54,14 @@ func (l *Logger) Log(level Level, message string) {
 	var label string
 
 	switch level {
-		case DEBUG:
-			label = "DEBUG"
-		case INFO:
-			label = "INFO"
-		case WARN:
-			label = "WARN"
-		case ERROR:
-			label = "ERROR"
+	case DEBUG:
+		label = "DEBUG"
+	case INFO:
+		label = "INFO"
+	case WARN:
+		label = "WARN"
+	case ERROR:
+		label = "ERROR"
 	}
 
 	_, err := fmt.Fprintf(
@@ -76,4 +76,3 @@ func (l *Logger) Log(level Level, message string) {
 		// Fallback strategy later.
 	}
 }
-

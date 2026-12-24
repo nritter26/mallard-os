@@ -56,4 +56,3 @@ func (c *Console) Print(message string) error {
 func (c *Console) Println(message string) error {
 	return c.Print(message + "\r\n")
 }
-

@@ -53,40 +53,40 @@ func (e *LineEditor) Poll() (string, bool, error) {
 
 		switch char {
 
-			case '\r':
-				e.skipLF = true
-				return e.finishLine()
+		case '\r':
+			e.skipLF = true
+			return e.finishLine()
 
-			case '\n':
-				return e.finishLine()
+		case '\n':
+			return e.finishLine()
 
-				// Backspace and Delete
-			case '\b', 127:
-				if e.length > 0 {
-					e.length--
+			// Backspace and Delete
+		case '\b', 127:
+			if e.length > 0 {
+				e.length--
 
-					if err := e.terminal.Print("\b \b"); err != nil {
+				if err := e.terminal.Print("\b \b"); err != nil {
+					return "", false, err
+				}
+			}
+
+		default:
+			// Accept printable ASCII characters
+			if char >= 32 && char <= 126 {
+				if e.length >= MaxLineLength {
+					if err := e.terminal.Print("\a"); err != nil {
 						return "", false, err
 					}
+					continue
 				}
 
-			default:
-				// Accept printable ASCII characters
-				if char >= 32 && char <= 126 {
-					if e.length >= MaxLineLength {
-						if err := e.terminal.Print("\a"); err != nil {
-							return "", false, err
-						}
-						continue
-					}
+				e.buffer[e.length] = char
+				e.length++
 
-					e.buffer[e.length] = char
-					e.length++
-
-					if _, err := e.terminal.Write([]byte{char}); err != nil {
-						return "", false, err
-					}
+				if _, err := e.terminal.Write([]byte{char}); err != nil {
+					return "", false, err
 				}
+			}
 		}
 	}
 

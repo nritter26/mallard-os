@@ -3,10 +3,10 @@ package hal
 import "errors"
 
 var (
-	ErrNilPin        = errors.New("GPIO pin is nil")
-	ErrInvalidMode   = errors.New("invalid GPIO mode")
+	ErrNilPin         = errors.New("GPIO pin is nil")
+	ErrInvalidMode    = errors.New("invalid GPIO mode")
 	ErrNotInitialized = errors.New("GPIO not initialized")
-	ErrInputOnly     = errors.New("cannot write to input GPIO")
+	ErrInputOnly      = errors.New("cannot write to input GPIO")
 )
 
 type PinMode uint8

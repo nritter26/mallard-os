@@ -12,7 +12,7 @@ type Manager struct {
 }
 
 func NewManager(devices ...Device) *Manager {
-	return &Manager {
+	return &Manager{
 		devices: devices,
 	}
 }
@@ -28,7 +28,7 @@ func (m *Manager) Init() error {
 		}
 	}
 
-	return  nil
+	return nil
 }
 
 func (m *Manager) Name() string {

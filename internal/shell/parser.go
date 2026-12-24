@@ -42,20 +42,20 @@ func Parse(input string) (string, []string, error) {
 		}
 
 		switch c {
-			case '"', '\'':
-				quote = rune(c)
-				inToken = true
+		case '"', '\'':
+			quote = rune(c)
+			inToken = true
 
-			case ' ', '\t':
-				if inToken {
-					args = append(args, string(current))
-					current = nil
-					inToken = false
-				}
+		case ' ', '\t':
+			if inToken {
+				args = append(args, string(current))
+				current = nil
+				inToken = false
+			}
 
-			default:
-				current = append(current, c)
-				inToken = true
+		default:
+			current = append(current, c)
+			inToken = true
 		}
 	}
 

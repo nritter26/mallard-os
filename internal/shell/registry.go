@@ -8,16 +8,16 @@ import (
 
 var (
 	ErrDuplicateCommand = errors.New("command already registered")
-	ErrCommandNotFound = errors.New("command not found")
-	ErrInvalidCommand = errors.New("invalid command")
+	ErrCommandNotFound  = errors.New("command not found")
+	ErrInvalidCommand   = errors.New("invalid command")
 )
 
 type CommandHandler func(io CommandIO, args []string) error
 
 type Command struct {
-	Name string
+	Name        string
 	Description string
-	Handler CommandHandler
+	Handler     CommandHandler
 }
 
 type Registry struct {
@@ -28,6 +28,7 @@ type CommandIO interface {
 	Print(text string) error
 	Println(text string) error
 }
+
 func NewRegistry() *Registry {
 	return &Registry{
 		commands: make(map[string]Command),
@@ -52,7 +53,7 @@ func (r *Registry) Register(cmd Command) error {
 	return nil
 }
 
-//Lookup retrives a registered command
+// Lookup retrives a registered command
 func (r *Registry) Lookup(name string) (Command, bool) {
 	cmd, exists := r.commands[name]
 	return cmd, exists

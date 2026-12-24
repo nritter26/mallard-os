@@ -1,35 +1,35 @@
 package device
 
 import (
-	"sync"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 var (
-	ErrNilDevice = errors.New("device cannot be nil")
-	ErrEmptyDeviceName = errors.New("device name cannot be empty")
-	ErrDuplicateDevice = errors.New("device already registered")
-	ErrAlreadyInitialized = errors.New("device manager already initialized")
+	ErrNilDevice                = errors.New("device cannot be nil")
+	ErrEmptyDeviceName          = errors.New("device name cannot be empty")
+	ErrDuplicateDevice          = errors.New("device already registered")
+	ErrAlreadyInitialized       = errors.New("device manager already initialized")
 	ErrInitializationInProgress = errors.New("device initialization in progress")
-	ErrManagerShuttingDown = errors.New("device manager is shutting down")
+	ErrManagerShuttingDown      = errors.New("device manager is shutting down")
 )
 
 type Manager struct {
-	mu      sync.RWMutex
-	devices map[string]Device
-	states map[string]State
-	initialized []string
-	order []string
+	mu                    sync.RWMutex
+	devices               map[string]Device
+	states                map[string]State
+	initialized           []string
+	order                 []string
 	initializationStarted bool
-	initializing bool
-	shuttingDown bool
+	initializing          bool
+	shuttingDown          bool
 }
 
 func NewManager() *Manager {
 	return &Manager{
 		devices: make(map[string]Device),
-		states: make(map[string]State),
+		states:  make(map[string]State),
 	}
 }
 
@@ -118,8 +118,8 @@ func (m *Manager) Initialize() error {
 			if dev.Required() {
 				return fmt.Errorf(
 					"initialize required device %q: %w",
-		      name,
-		      err,
+					name,
+					err,
 				)
 			}
 
@@ -177,7 +177,7 @@ func (m *Manager) Shutdown() error {
 			if err := stopper.Stop(); err != nil {
 				shutdownErrors = append(
 					shutdownErrors,
-			    fmt.Errorf("stop device %q: %w", name, err),
+					fmt.Errorf("stop device %q: %w", name, err),
 				)
 
 				m.mu.Lock()
@@ -220,7 +220,7 @@ func (m *Manager) List() []DeviceInfo {
 
 	for _, name := range m.order {
 		entries = append(entries, entry{
-			dev: m.devices[name],
+			dev:   m.devices[name],
 			state: m.states[name],
 		})
 	}
@@ -231,10 +231,10 @@ func (m *Manager) List() []DeviceInfo {
 
 	for _, entry := range entries {
 		result = append(result, DeviceInfo{
-			Name: entry.dev.Name(),
-				Type: entry.dev.Type(),
-				State: entry.state,
-				Required: entry.dev.Required(),
+			Name:     entry.dev.Name(),
+			Type:     entry.dev.Type(),
+			State:    entry.state,
+			Required: entry.dev.Required(),
 		})
 	}
 
@@ -301,17 +301,17 @@ func (m *Manager) FindByCapability(capability Capability) []Device {
 	return matches
 }
 
-//Name identifies the Device Manager as a kernel subsystem
+// Name identifies the Device Manager as a kernel subsystem
 func (m *Manager) Name() string {
 	return "Device Manager"
 }
 
-//Init initializes all registered devices
+// Init initializes all registered devices
 func (m *Manager) Init() error {
 	return m.Initialize()
 }
 
-//Stop gracefully shuts down initialized devices
+// Stop gracefully shuts down initialized devices
 func (m *Manager) Stop() error {
 	return m.Shutdown()
 }
