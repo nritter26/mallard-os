@@ -83,6 +83,8 @@ type Pool struct {
 	history         []AllocationEvent
 	historyNext     uint32
 	historySequence uint64
+
+	registered      bool
 }
 
 // DebugConfig controls optional memory diagnostics
@@ -589,6 +591,10 @@ func (p *Pool) Close() error {
 
 	if p.closed {
 		return ErrPoolClosed
+	}
+
+	if p.registered {
+		return ErrPoolRegistered
 	}
 
 	if p.stats.UsedBlocks != 0 {

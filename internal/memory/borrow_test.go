@@ -389,9 +389,11 @@ func TestPoolCloseWhileBorrowed(t *testing.T) {
 }
 
 func TestBorrowConcurrentReaders(t *testing.T) {
-	pool, handle := newBorrowTestPool(t, PoolOptions{})
-
 	const readers = 8
+
+	pool, handle := newBorrowTestPool(t, PoolOptions{
+		MaxBorrows: readers,
+	})
 
 	start := make(chan struct{})
 	results := make(chan error, readers)
@@ -399,7 +401,6 @@ func TestBorrowConcurrentReaders(t *testing.T) {
 	for i := 0; i < readers; i++ {
 		go func() {
 			<-start
-
 			results <- pool.WithReadOnly(
 				handle,
 				"kernel",
@@ -420,8 +421,7 @@ func TestBorrowConcurrentReaders(t *testing.T) {
 	}
 
 	stats := pool.Stats()
-
 	if stats.ActiveBorrows != 0 {
-		t.Fatalf("expected zero active borrows, got %d", stats.ActiveBorrows)
+		t.Fatalf("expected no active borrows, got %d", stats.ActiveBorrows)
 	}
 }
