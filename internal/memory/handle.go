@@ -1,6 +1,5 @@
 package memory
 
-// AllocationState describes the lifecycle of an allocation no eligibilities yaaa
 type AllocationState uint8
 
 const (
@@ -8,63 +7,130 @@ const (
 	AllocationReleased
 )
 
-// Handle is an opaque reference to an allocation
-//
-// Its fields are intentionally private so consumers cannot modify
-// allocation identity or ownership
+// Handle is an opaque, value-based reference to an allocation.
 type Handle struct {
-	id        uint64
-	region    string
-	owner     string
-	size      uintptr
-	alignment uintptr
-	state     AllocationState
+	pool       *Pool
+	tracker    *OwnershipTracker
+	slot       uint32
+	generation uint32
 }
 
-// ID returns the unique allocation identifier
-func (h *Handle) ID() uint64 {
-	if h == nil {
+func (h Handle) ID() uint64 {
+	if h.pool == nil && h.tracker == nil {
 		return 0
 	}
-	return h.id
+	return uint64(h.generation)<<32 | uint64(h.slot+1)
 }
 
-// Region returns the name of the owning memory region
-func (h *Handle) Region() string {
-	if h == nil {
-		return ""
+func (h Handle) State() AllocationState {
+	if h.pool != nil {
+		h.pool.mu.Lock()
+		defer h.pool.mu.Unlock()
+
+		if int(h.slot) >= len(h.pool.records) {
+			return AllocationReleased
+		}
+
+		record := &h.pool.records[h.slot]
+		if !record.active || record.generation != h.generation {
+			return AllocationReleased
+		}
+		return AllocationActive
 	}
-	return h.region
+
+	if h.tracker != nil {
+		h.tracker.mu.Lock()
+		defer h.tracker.mu.Unlock()
+
+		if int(h.slot) >= len(h.tracker.records) {
+			return AllocationReleased
+		}
+
+		record := &h.tracker.records[h.slot]
+		if !record.active || record.generation != h.generation {
+			return AllocationReleased
+		}
+		return AllocationActive
+	}
+
+	return AllocationReleased
 }
 
-// Owner returns the allocation owner
-func (h *Handle) Owner() string {
-	if h == nil {
-		return ""
+func (h Handle) Region() string {
+	if h.pool != nil {
+		return h.pool.name
 	}
-	return h.owner
+
+	if h.tracker != nil {
+		h.tracker.mu.Lock()
+		defer h.tracker.mu.Unlock()
+
+		if int(h.slot) < len(h.tracker.records) {
+			return h.tracker.records[h.slot].region
+		}
+	}
+
+	return ""
 }
 
-// Size returns the allocation size
-func (h *Handle) Size() uintptr {
-	if h == nil {
-		return 0
+func (h Handle) Owner() string {
+	if h.pool != nil {
+		h.pool.mu.Lock()
+		defer h.pool.mu.Unlock()
+
+		if int(h.slot) < len(h.pool.records) {
+			record := &h.pool.records[h.slot]
+			if record.generation == h.generation && record.active {
+				return record.owner
+			}
+		}
 	}
-	return h.size
+
+	if h.tracker != nil {
+		h.tracker.mu.Lock()
+		defer h.tracker.mu.Unlock()
+
+		if int(h.slot) < len(h.tracker.records) {
+			record := &h.tracker.records[h.slot]
+			if record.generation == h.generation && record.active {
+				return record.owner
+			}
+		}
+	}
+
+	return ""
 }
 
-// Alignment returns the requested alignment
-func (h *Handle) Alignment() uintptr {
-	if h == nil {
-		return 0
+func (h Handle) Size() uintptr {
+	if h.pool != nil {
+		return h.pool.blockSize
 	}
-	return h.alignment
+
+	if h.tracker != nil {
+		h.tracker.mu.Lock()
+		defer h.tracker.mu.Unlock()
+
+		if int(h.slot) < len(h.tracker.records) {
+			return h.tracker.records[h.slot].size
+		}
+	}
+
+	return 0
 }
 
-// State returns the allocation lifecycle state
-func (h *Handle) State() AllocationState {
-	if h == nil {
-		return AllocationReleased
+func (h Handle) Alignment() uintptr {
+	if h.pool != nil {
+		return h.pool.alignment
 	}
-	return h.state
+
+	if h.tracker != nil {
+		h.tracker.mu.Lock()
+		defer h.tracker.mu.Unlock()
+
+		if int(h.slot) < len(h.tracker.records) {
+			return h.tracker.records[h.slot].alignment
+		}
+	}
+
+	return 0
 }

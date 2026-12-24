@@ -6,88 +6,111 @@ import (
 )
 
 var (
-	ErrInvalidHandle     = errors.New("invalid allocation handle")
-	ErrDoubleFree        = errors.New("allocation already released")
-	ErrUseAfterRelease   = errors.New("allocation used after release")
-	ErrWrongOwner        = errors.New("allocation owner mismatch")
-	ErrInvalidOwner      = errors.New("allocation owner cannot be empty")
-	ErrInvalidAllocation = errors.New("invalid allocation parameters")
+	ErrInvalidHandle           = errors.New("invalid allocation handle")
+	ErrDoubleFree              = errors.New("allocation already released")
+	ErrUseAfterRelease         = errors.New("allocation used after release")
+	ErrWrongOwner              = errors.New("allocation owner mismatch")
+	ErrInvalidOwner            = errors.New("allocation owner cannot be empty")
+	ErrInvalidAllocation       = errors.New("invalid allocation parameters")
+	ErrMetadataExhausted       = errors.New("allocation metadata exhausted")
+	ErrInvalidMetadataCapacity = errors.New("invalid metadata capacity")
+	ErrGenerationExhausted     = errors.New("allocation generation exhausted")
 )
 
-type OwnershipTracker struct {
-	mu      sync.RWMutex
-	nextID  uint64
-	records map[uint64]*Handle
+type ownershipRecord struct {
+	region     string
+	owner      string
+	size       uintptr
+	alignment  uintptr
+	generation uint32
+	active     bool
+	retired    bool
 }
 
-func NewOwnershipTracker() *OwnershipTracker {
+type OwnershipTracker struct {
+	mu      sync.Mutex
+	records []ownershipRecord
+}
+
+func NewOwnershipTracker(capacity ...uint32) *OwnershipTracker {
+	size := uint32(64)
+	if len(capacity) > 0 {
+		size = capacity[0]
+	}
+	if size == 0 {
+		size = 1
+	}
+
 	return &OwnershipTracker{
-		records: make(map[uint64]*Handle),
+		records: make([]ownershipRecord, size),
 	}
 }
 
-// Track registers a new allocation record
-//
-// This method records ownership metadata only, it does not allocate
-// physical memory or reserve region capacity
 func (t *OwnershipTracker) Track(
 	region string,
 	owner string,
 	size uintptr,
 	alignment uintptr,
-) (*Handle, error) {
+) (Handle, error) {
 	if region == "" || size == 0 {
-		return nil, ErrInvalidAllocation
+		return Handle{}, ErrInvalidAllocation
 	}
-
 	if owner == "" {
-		return nil, ErrInvalidOwner
+		return Handle{}, ErrInvalidOwner
 	}
-
 	if alignment == 0 || alignment&(alignment-1) != 0 {
-		return nil, ErrInvalidAlignment
+		return Handle{}, ErrInvalidAlignment
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.nextID++
+	for i := range t.records {
+		record := &t.records[i]
 
-	handle := &Handle{
-		id:        t.nextID,
-		region:    region,
-		owner:     owner,
-		size:      size,
-		alignment: alignment,
-		state:     AllocationActive,
+		if record.active || record.retired {
+			continue
+		}
+
+		if record.generation == ^uint32(0) {
+			record.retired = true
+			continue
+		}
+
+		record.generation++
+		if record.generation == 0 {
+			record.retired = true
+			continue
+		}
+
+		record.region = region
+		record.owner = owner
+		record.size = size
+		record.alignment = alignment
+		record.active = true
+
+		return Handle{
+			tracker:    t,
+			slot:       uint32(i),
+			generation: record.generation,
+		}, nil
 	}
 
-	t.records[handle.id] = handle
-
-	return handle, nil
+	return Handle{}, ErrMetadataExhausted
 }
 
-// Validate verifies that a handle is active and belongs to the caller
-func (t *OwnershipTracker) Validate(
-	handle *Handle,
-	owner string,
-) error {
-	if handle == nil || handle.id == 0 {
-		return ErrInvalidHandle
+func (t *OwnershipTracker) Validate(handle Handle, owner string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	record, err := t.getRecord(handle)
+	if err != nil {
+		return err
 	}
 
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-
-	record, exists := t.records[handle.id]
-	if !exists {
-		return ErrInvalidHandle
-	}
-
-	if record.state == AllocationReleased {
+	if !record.active {
 		return ErrUseAfterRelease
 	}
-
 	if record.owner != owner {
 		return ErrWrongOwner
 	}
@@ -95,50 +118,56 @@ func (t *OwnershipTracker) Validate(
 	return nil
 }
 
-// Release marks an allocation as released
-//
-// Physical memory reclamation will be connected through the allocator
-// backend in MSM-03
-func (t *OwnershipTracker) Release(
-	handle *Handle,
-	owner string,
-) error {
-	if handle == nil || handle.id == 0 {
-		return ErrInvalidHandle
-	}
-
+func (t *OwnershipTracker) Release(handle Handle, owner string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	record, exists := t.records[handle.id]
-	if !exists {
-		return ErrInvalidHandle
+	record, err := t.getRecord(handle)
+	if err != nil {
+		return err
 	}
 
-	if record.state == AllocationReleased {
+	if !record.active {
 		return ErrDoubleFree
 	}
-
 	if record.owner != owner {
 		return ErrWrongOwner
 	}
 
-	record.state = AllocationReleased
+	record.active = false
+	record.owner = ""
+	record.region = ""
+	record.size = 0
+	record.alignment = 0
+
 	return nil
 }
 
-// ActiveCount returns the number of active allocation records
+func (t *OwnershipTracker) getRecord(handle Handle) (*ownershipRecord, error) {
+	if handle.tracker != t || handle.generation == 0 {
+		return nil, ErrInvalidHandle
+	}
+	if int(handle.slot) >= len(t.records) {
+		return nil, ErrInvalidHandle
+	}
+
+	record := &t.records[handle.slot]
+	if record.generation != handle.generation {
+		return nil, ErrUseAfterRelease
+	}
+
+	return record, nil
+}
+
 func (t *OwnershipTracker) ActiveCount() uint64 {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 
 	var count uint64
-
-	for _, record := range t.records {
-		if record.state == AllocationActive {
+	for i := range t.records {
+		if t.records[i].active {
 			count++
 		}
 	}
-
 	return count
 }

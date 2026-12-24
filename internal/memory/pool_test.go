@@ -262,3 +262,132 @@ func TestPoolClose(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPoolMetadataExhaustion(t *testing.T) {
+	pool, err := NewPool(
+		"test-sram",
+		make([]byte, 1024),
+		256,
+		16,
+		1,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := pool.Allocate("kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = pool.Allocate("shell")
+	if !errors.Is(err, ErrMetadataExhausted) {
+		t.Fatalf("expected ErrMetadataExhausted, got %v", err)
+	}
+
+	stats := pool.Stats()
+
+	if stats.MetadataFailures != 1 {
+		t.Fatalf("expected one metadata failure, got %d", stats.MetadataFailures)
+	}
+
+	if err := pool.Release(first, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolStaleHandleAfterReuse(t *testing.T) {
+	pool, err := NewPool(
+		"test-sram",
+		make([]byte, 512),
+		256,
+		16,
+		1,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldHandle, err := pool.Allocate("kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Release(oldHandle, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	newHandle, err := pool.Allocate("shell")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if oldHandle.ID() == newHandle.ID() {
+		t.Fatal("reused allocation must have a new generation")
+	}
+
+	err = pool.WithBytes(oldHandle, "kernel", func([]byte) error {
+		return nil
+	})
+
+	if !errors.Is(err, ErrUseAfterRelease) {
+		t.Fatalf("expected ErrUseAfterRelease, got %v", err)
+	}
+
+	if err := pool.Release(newHandle, "shell"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolCrossPoolHandle(t *testing.T) {
+	firstPool, err := NewPool("first", make([]byte, 512), 256, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secondPool, err := NewPool("second", make([]byte, 512), 256, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handle, err := firstPool.Allocate("kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := secondPool.Release(handle, "kernel"); !errors.Is(err, ErrHandleNotInPool) {
+		t.Fatalf("expected ErrHandleNotInPool, got %v", err)
+	}
+
+	if err := firstPool.Release(handle, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolZeroRuntimeAllocations(t *testing.T) {
+	pool, err := NewPool(
+		"test-sram",
+		make([]byte, 1024),
+		256,
+		16,
+		4,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allocations := testing.AllocsPerRun(1000, func() {
+		handle, err := pool.Allocate("kernel")
+		if err != nil {
+			panic(err)
+		}
+
+		if err := pool.Release(handle, "kernel"); err != nil {
+			panic(err)
+		}
+	})
+
+	if allocations != 0 {
+		t.Fatalf("expected zero runtime allocations, got %f", allocations)
+	}
+}

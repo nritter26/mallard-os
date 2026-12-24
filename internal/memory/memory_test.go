@@ -322,4 +322,29 @@ func TestOwnershipActiveCount(t *testing.T) {
 	}
 }
 
+func TestOwnershipMetadataExhaustion(t *testing.T) {
+	tracker := NewOwnershipTracker(1)
 
+	first, err := tracker.Track("internal-sram", "kernel", 128, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = tracker.Track("internal-sram", "shell", 128, 16)
+	if !errors.Is(err, ErrMetadataExhausted) {
+		t.Fatalf("expected ErrMetadataExhausted, got %v", err)
+	}
+
+	if err := tracker.Release(first, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := tracker.Track("internal-sram", "shell", 128, 16)
+	if err != nil {
+		t.Fatalf("expected released metadata slot to be reusable: %v", err)
+	}
+
+	if first.ID() == second.ID() {
+		t.Fatal("reused record must have a new generation")
+	}
+}

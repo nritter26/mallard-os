@@ -14,19 +14,26 @@ var (
 )
 
 type PoolStats struct {
-	Capacity        uint64
-	BlockSize       uint64
-	TotalBlocks     uint64
-	FreeBlocks      uint64
-	UsedBlocks      uint64
-	Allocations     uint64
-	Releases        uint64
-	Failures        uint64
-	HighWaterBlocks uint64
+	Capacity            uint64
+	BlockSize           uint64
+	TotalBlocks         uint64
+	FreeBlocks          uint64
+	UsedBlocks          uint64
+	Allocations         uint64
+	Releases            uint64
+	Failures            uint64
+	HighWaterBlocks     uint64
+	MetadataCapacity    uint64
+	FreeMetadataRecords uint64
+	MetadataFailures    uint64
 }
 
-type poolAllocation struct {
-	block int
+type allocationRecord struct {
+	owner      string
+	block      uint32
+	generation uint32
+	active     bool
+	retired    bool
 }
 
 type Pool struct {
@@ -38,27 +45,26 @@ type Pool struct {
 	blockSize uintptr
 	alignment uintptr
 
-	blocks []bool
-
-	allocations map[uint64]poolAllocation
-	tracker     *OwnershipTracker
+	bitmap  []uint64
+	records []allocationRecord
 
 	stats  PoolStats
 	closed bool
 }
 
-// NewPool creates a fixed-size memory pool.
+// NewPool creates a fixed-capacity memory pool
 //
-// The caller owns the backing memory and must not modify or reuse it
-// while the pool is active.
+// maxAllocations optionally sets the maximum number of simultaneous
+// allocation records. If omitted, it defaults to the number of blocks
 //
-// The backing memory must be large enough to hold at least one block.
-// Block size must be a multiple of alignment.
+// All metadata is allocated during initialization, not during Allocate
+// or Release
 func NewPool(
 	name string,
 	backing []byte,
 	blockSize uintptr,
 	alignment uintptr,
+	maxAllocations ...uint32,
 ) (*Pool, error) {
 	if name == "" || len(backing) == 0 || blockSize == 0 {
 		return nil, ErrInvalidPool
@@ -72,7 +78,6 @@ func NewPool(
 		return nil, ErrInvalidPool
 	}
 
-	// Find the first aligned address inside the supplied backing memory.
 	base := uintptr(unsafe.Pointer(&backing[0]))
 	offset := (alignment - base%alignment) % alignment
 
@@ -87,79 +92,110 @@ func NewPool(
 		return nil, ErrInvalidPool
 	}
 
+	capacity := uint64(blockCount)
+
+	if len(maxAllocations) > 1 {
+		return nil, ErrInvalidMetadataCapacity
+	}
+	if len(maxAllocations) == 1 {
+		if maxAllocations[0] == 0 ||
+			uint64(maxAllocations[0]) > capacity {
+			return nil, ErrInvalidMetadataCapacity
+		}
+		capacity = uint64(maxAllocations[0])
+	}
+
+	bitmapWords := (blockCount + 63) / 64
+
 	p := &Pool{
-		name:        name,
-		backing:     backing,
-		offset:      offset,
-		blockSize:   blockSize,
-		alignment:   alignment,
-		blocks:      make([]bool, int(blockCount)),
-		allocations: make(map[uint64]poolAllocation),
-		tracker:     NewOwnershipTracker(),
+		name:      name,
+		backing:   backing,
+		offset:    offset,
+		blockSize: blockSize,
+		alignment: alignment,
+		bitmap:    make([]uint64, int(bitmapWords)),
+		records:   make([]allocationRecord, int(capacity)),
 	}
 
 	p.stats = PoolStats{
-		Capacity:    uint64(blockCount * blockSize),
-		BlockSize:   uint64(blockSize),
-		TotalBlocks: uint64(blockCount),
-		FreeBlocks:  uint64(blockCount),
+		Capacity:            uint64(blockCount * blockSize),
+		BlockSize:           uint64(blockSize),
+		TotalBlocks:         uint64(blockCount),
+		FreeBlocks:          uint64(blockCount),
+		MetadataCapacity:    capacity,
+		FreeMetadataRecords: capacity,
 	}
 
 	return p, nil
 }
 
-// Allocate reserves one block for the specified owner.
-//
-// This operation does not allocate backing memory.
-func (p *Pool) Allocate(owner string) (*Handle, error) {
+func (p *Pool) Allocate(owner string) (Handle, error) {
+	if owner == "" {
+		return Handle{}, ErrInvalidOwner
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if p.closed {
-		return nil, ErrPoolClosed
+		return Handle{}, ErrPoolClosed
 	}
 
-	for index, allocated := range p.blocks {
-		if allocated {
+	block, found := p.findFreeBlock()
+	if !found {
+		p.stats.Failures++
+		return Handle{}, ErrPoolEmpty
+	}
+
+	slot := -1
+
+	for i := range p.records {
+		record := &p.records[i]
+
+		if record.active || record.retired {
 			continue
 		}
 
-		handle, err := p.tracker.Track(
-			p.name,
-			owner,
-			p.blockSize,
-			p.alignment,
-		)
-		if err != nil {
-			return nil, err
+		if record.generation == ^uint32(0) {
+			record.retired = true
+			continue
 		}
 
-		p.blocks[index] = true
-		p.allocations[handle.ID()] = poolAllocation{
-			block: index,
-		}
-
-		p.stats.Allocations++
-		p.stats.UsedBlocks++
-		p.stats.FreeBlocks--
-
-		if p.stats.UsedBlocks > p.stats.HighWaterBlocks {
-			p.stats.HighWaterBlocks = p.stats.UsedBlocks
-		}
-
-		return handle, nil
+		slot = i
+		break
 	}
 
-	p.stats.Failures++
-	return nil, ErrPoolEmpty
+	if slot < 0 {
+		p.stats.Failures++
+		p.stats.MetadataFailures++
+		return Handle{}, ErrMetadataExhausted
+	}
+
+	record := &p.records[slot]
+	record.generation++
+	record.owner = owner
+	record.block = block
+	record.active = true
+
+	p.setBlock(block, true)
+
+	p.stats.Allocations++
+	p.stats.UsedBlocks++
+	p.stats.FreeBlocks--
+	p.stats.FreeMetadataRecords--
+
+	if p.stats.UsedBlocks > p.stats.HighWaterBlocks {
+		p.stats.HighWaterBlocks = p.stats.UsedBlocks
+	}
+
+	return Handle{
+		pool:       p,
+		slot:       uint32(slot),
+		generation: record.generation,
+	}, nil
 }
 
-// Release returns an allocated block to the pool
-func (p *Pool) Release(handle *Handle, owner string) error {
-	if handle == nil {
-		return ErrInvalidHandle
-	}
-
+func (p *Pool) Release(handle Handle, owner string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -167,43 +203,41 @@ func (p *Pool) Release(handle *Handle, owner string) error {
 		return ErrPoolClosed
 	}
 
-	if handle.State() == AllocationReleased {
-		return ErrDoubleFree
-	}
-
-	allocation, exists := p.allocations[handle.ID()]
-	if !exists {
-		return ErrHandleNotInPool
-	}
-
-	if err := p.tracker.Release(handle, owner); err != nil {
+	record, err := p.getRecord(handle)
+	if err != nil {
 		return err
 	}
 
-	p.blocks[allocation.block] = false
-	delete(p.allocations, handle.ID())
+	if !record.active {
+		return ErrDoubleFree
+	}
+
+	if record.owner != owner {
+		return ErrWrongOwner
+	}
+
+	p.setBlock(record.block, false)
+
+	record.active = false
+	record.owner = ""
 
 	p.stats.Releases++
 	p.stats.UsedBlocks--
 	p.stats.FreeBlocks++
+	p.stats.FreeMetadataRecords++
 
 	return nil
 }
 
 // WithBytes provides temporary access to an allocation
-// The pool lock remains held during the callback, preventing concurrent
-// release or reuse of this block
-//
-// The callback must not retain the supplied slice
+// The pool lock remains held during the callback to prevent concurrent
+// release or reuse. The callback must not retain the slice or call
+// methods on this pool, as doing so can cause use-after-release or deadlock
 func (p *Pool) WithBytes(
-	handle *Handle,
+	handle Handle,
 	owner string,
 	fn func([]byte) error,
 ) error {
-	if handle == nil {
-		return ErrInvalidHandle
-	}
-
 	if fn == nil {
 		return ErrInvalidPool
 	}
@@ -215,22 +249,74 @@ func (p *Pool) WithBytes(
 		return ErrPoolClosed
 	}
 
-	allocation, exists := p.allocations[handle.ID()]
-	if !exists {
-		return ErrHandleNotInPool
-	}
-
-	if err := p.tracker.Validate(handle, owner); err != nil {
+	record, err := p.getRecord(handle)
+	if err != nil {
 		return err
 	}
 
-	start := p.offset + uintptr(allocation.block)*p.blockSize
+	if !record.active {
+		return ErrUseAfterRelease
+	}
+	if record.owner != owner {
+		return ErrWrongOwner
+	}
+
+	start := p.offset + uintptr(record.block)*p.blockSize
 	end := start + p.blockSize
 
 	return fn(p.backing[int(start):int(end)])
 }
 
-// Stats returns a snapshot of pool statistics
+func (p *Pool) getRecord(handle Handle) (*allocationRecord, error) {
+	if handle.pool != p || handle.generation == 0 {
+		return nil, ErrHandleNotInPool
+	}
+	if int(handle.slot) >= len(p.records) {
+		return nil, ErrInvalidHandle
+	}
+
+	record := &p.records[handle.slot]
+
+	if record.generation != handle.generation {
+		return nil, ErrUseAfterRelease
+	}
+
+	return record, nil
+}
+
+func (p *Pool) findFreeBlock() (uint32, bool) {
+	for wordIndex, word := range p.bitmap {
+		if word == ^uint64(0) {
+			continue
+		}
+
+		for bit := uint32(0); bit < 64; bit++ {
+			block := uint64(wordIndex)*64 + uint64(bit)
+			if block >= p.stats.TotalBlocks {
+				break
+			}
+
+			if word&(uint64(1)<<bit) == 0 {
+				return uint32(block), true
+			}
+		}
+	}
+
+	return 0, false
+}
+
+func (p *Pool) setBlock(block uint32, allocated bool) {
+	word := block / 64
+	bit := block % 64
+	mask := uint64(1) << bit
+
+	if allocated {
+		p.bitmap[word] |= mask
+	} else {
+		p.bitmap[word] &^= mask
+	}
+}
+
 func (p *Pool) Stats() PoolStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -238,9 +324,6 @@ func (p *Pool) Stats() PoolStats {
 	return p.stats
 }
 
-// Close closes the pool if no allocations remain
-//
-// The caller remains responsible for the backing memory
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
