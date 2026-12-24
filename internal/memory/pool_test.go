@@ -428,7 +428,7 @@ func assertPoolAccounting(t *testing.T, pool *Pool) {
 
 func TestPoolDebugPoisonDefaultPattern(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison: true,
+		Debug: DebugConfig{Enabled: true, Poisoning: true},
 	})
 
 	handle, err := pool.Allocate("kernel")
@@ -462,8 +462,7 @@ func TestPoolDebugPoisonDefaultPattern(t *testing.T) {
 
 func TestPoolDebugPoisonCustomPattern(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison:   true,
-		PoisonPattern: 0xA5,
+		Debug: DebugConfig{Enabled: true, Poisoning: true, PoisonPattern: 0xA5},
 	})
 
 	handle, err := pool.Allocate("kernel")
@@ -489,7 +488,7 @@ func TestPoolDebugPoisonCustomPattern(t *testing.T) {
 
 func TestPoolDebugPoisonIntactReuse(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison: true,
+		Debug: DebugConfig{Enabled: true, Poisoning: true},
 	})
 
 	first, err := pool.Allocate("kernel")
@@ -531,7 +530,7 @@ func TestPoolDebugPoisonIntactReuse(t *testing.T) {
 
 func TestPoolDebugPoisonDetectsCorruption(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison: true,
+		Debug: DebugConfig{Enabled: true, Poisoning: true},
 	})
 
 	handle, err := pool.Allocate("kernel")
@@ -581,7 +580,7 @@ func TestPoolDebugPoisonDetectsCorruption(t *testing.T) {
 
 func TestPoolDebugPoisonSkipsQuarantinedBlock(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison: true,
+		Debug: DebugConfig{Enabled: true, Poisoning: true},
 	})
 
 	first, err := pool.Allocate("kernel")
@@ -626,7 +625,7 @@ func TestPoolDebugPoisonSkipsQuarantinedBlock(t *testing.T) {
 
 func TestPoolDebugPoisonAllBlocksQuarantined(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison: true,
+		Debug: DebugConfig{Enabled: true, Poisoning: true},
 	})
 
 	// Release and corrupt every physical block.
@@ -704,7 +703,7 @@ func TestPoolDebugPoisonDisabled(t *testing.T) {
 
 func TestPoolZeroRuntimeAllocationsWithDebugPoison(t *testing.T) {
 	pool := newPoisonTestPool(t, PoolOptions{
-		DebugPoison: true,
+		Debug: DebugConfig{Enabled: true, Poisoning: true},
 	})
 
 	allocations := testing.AllocsPerRun(1000, func() {
@@ -772,11 +771,11 @@ func TestSnapshotAllocationsReportsActive(t *testing.T) {
 		t.Errorf("owner = %q, want kernel", info.Owner)
 	}
 
-	if info.Block != 0 && info.Block >= uint32(pool.Stats().TotalBlocks) {
+	if info.Block >= uint32(pool.Stats().TotalBlocks) {
 		t.Errorf("invalid block index: %d", info.Block)
 	}
 
-	if info.Size != pool.stats.BlockSize {
+	if info.Size != pool.Stats().BlockSize {
 		t.Errorf("size = %d, want %d", info.Size, pool.stats.BlockSize)
 	}
 
@@ -922,10 +921,21 @@ func TestSnapshotAllocationsZeroRuntimeAllocations(t *testing.T) {
 	}
 }
 
-func newHistoryTestPool(t *testing.T, historyCapacity uint32, debugPoison bool) *Pool {
+func newHistoryTestPool(
+	t *testing.T,
+	historyCapacity uint32,
+	debugPoison bool,
+) *Pool {
 	t.Helper()
 
 	backing := make([]byte, 1024)
+
+	debug := DebugConfig{
+		Enabled: debugPoison || historyCapacity > 0,
+		Poisoning: debugPoison,
+		AllocationHistory: historyCapacity > 0,
+		HistoryCapacity: historyCapacity,
+	}
 
 	p, err := NewPoolWithOptions(
 		"history-test",
@@ -933,12 +943,11 @@ func newHistoryTestPool(t *testing.T, historyCapacity uint32, debugPoison bool) 
 		256,
 		16,
 		PoolOptions{
-			HistoryCapacity: historyCapacity,
-			DebugPoison:     debugPoison,
+			Debug: debug,
 		},
 	)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create history test pool: %v", err)
 	}
 
 	return p

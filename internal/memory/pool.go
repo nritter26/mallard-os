@@ -85,24 +85,20 @@ type Pool struct {
 	historySequence uint64
 }
 
+// DebugConfig controls optional memory diagnostics
+type DebugConfig struct {
+	Enabled           bool
+	Poisoning         bool
+	PoisonPattern     byte
+	AllocationHistory bool
+	HistoryCapacity   uint32
+}
+
 // PoolOptions configures fixed-capacity pool metadata
 type PoolOptions struct {
-	// MaxAllocations limits simultaneous allocations
-	// Zero defaults to the number of physical blocks
 	MaxAllocations uint32
-
-	// MaxBorrows limits simultaneous borrow scopes
-	// Zero defaults to MaxAllocations
-	MaxBorrows uint32
-
-	// DebugPoison enables released-memory poisoning and corruption detection
-	DebugPoison bool
-
-	// PoisonPattern is the byte used to poison released blocks
-	// Zero defaults to 0xDD when DebugPoison is enabled
-	PoisonPattern byte
-
-	HistoryCapacity uint32
+	MaxBorrows     uint32
+	Debug          DebugConfig
 }
 
 // NewPool preserves the original constructor API
@@ -198,7 +194,11 @@ func NewPoolWithOptions(
 		return nil, ErrInvalidBorrowCapacity
 	}
 
-	historyCapacity := uint64(options.HistoryCapacity)
+	historyCapacity := uint64(options.Debug.HistoryCapacity)
+
+	if !options.Debug.Enabled || !options.Debug.AllocationHistory {
+		historyCapacity = 0
+	}
 
 	if historyCapacity > maxInt {
 		return nil, ErrInvalidMetadataCapacity
@@ -206,9 +206,18 @@ func NewPoolWithOptions(
 
 	bitmapWords := (blockCount + 63) / 64
 
-	poisonPattern := options.PoisonPattern
-	if options.DebugPoison && poisonPattern == 0 {
+	debugPoison := options.Debug.Enabled && options.Debug.Poisoning
+
+	poisonPattern := options.Debug.PoisonPattern
+	if debugPoison && poisonPattern == 0 {
 		poisonPattern = 0xDD
+	}
+
+	var poisoned, quarantined []uint64
+
+	if debugPoison {
+		poisoned = make([]uint64, int(bitmapWords))
+		quarantined = make([]uint64, int(bitmapWords))
 	}
 
 	p := &Pool{
@@ -222,10 +231,10 @@ func NewPoolWithOptions(
 		records:       make([]allocationRecord, int(capacity)),
 		borrows:       make([]borrowRecord, int(borrowCapacity)),
 
-		poisoned:      make([]uint64, int(bitmapWords)),
-		quarantined:   make([]uint64, int(bitmapWords)),
+		poisoned:      poisoned,
+		quarantined:   quarantined,
 
-		debugPoison:   options.DebugPoison,
+		debugPoison:   debugPoison,
 		poisonPattern: poisonPattern,
 
 		history:       make([]AllocationEvent, int(historyCapacity)),
@@ -282,18 +291,6 @@ func (p *Pool) Allocate(owner string) (Handle, error) {
 			Owner:   owner,
 			Failure: reason,
 		})
-
-		if err == ErrMemoryCorruption {
-			p.recordEvent(AllocationEvent{
-				Type:    EventCorruption,
-				Failure: FailureMemoryCorruption,
-			})
-
-			p.recordEvent(AllocationEvent{
-				Type:    EventQuarantine,
-				Failure: FailureMemoryCorruption,
-			})
-		}
 
 		return Handle{}, err
 	}
@@ -528,6 +525,11 @@ func bitmapHas(bitmap []uint64, block uint32) bool {
 func bitmapSet(bitmap []uint64, block uint32, value bool) {
 	word := block / 64
 	bit := block % 64
+
+	if int(word) >= len(bitmap) {
+		return
+	}
+
 	mask := uint64(1) << bit
 
 	if value {
