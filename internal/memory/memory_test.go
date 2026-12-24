@@ -199,3 +199,125 @@ func TestManagerCount(t *testing.T) {
 		t.Fatal("expected one registered region")
 	}
 }
+
+func TestOwnershipTrack(t *testing.T) {
+	tracker := NewOwnershipTracker()
+
+	handle, err := tracker.Track(
+		"internal-sram",
+		"kernel",
+		1024,
+		16,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if handle.ID() == 0 {
+		t.Fatal("expected non-zero allocation ID")
+	}
+
+	if handle.Owner() != "kernel" {
+		t.Fatal("incorrect allocation owner")
+	}
+
+	if handle.Size() != 1024 {
+		t.Fatal("incorrect allocation size")
+	}
+
+	if handle.State() != AllocationActive {
+		t.Fatal("allocation should be active")
+	}
+}
+
+func TestOwnershipWrongOwner(t *testing.T) {
+	tracker := NewOwnershipTracker()
+
+	handle, err := tracker.Track(
+		"internal-sram",
+		"kernel",
+		512,
+		16,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tracker.Validate(handle, "shell"); !errors.Is(err, ErrWrongOwner) {
+		t.Fatalf("expected ErrWrongOwner, got %v", err)
+	}
+}
+
+func TestOwnershipRelease(t *testing.T) {
+	tracker := NewOwnershipTracker()
+
+	handle, err := tracker.Track(
+		"internal-sram",
+		"kernel",
+		512,
+		16,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tracker.Release(handle, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	if handle.State() != AllocationReleased {
+		t.Fatal("allocation should be released")
+	}
+
+	if err := tracker.Validate(handle, "kernel"); !errors.Is(err, ErrUseAfterRelease) {
+		t.Fatalf("expected ErrUseAfterRelease, got %v", err)
+	}
+}
+
+func TestOwnershipDoubleFree(t *testing.T) {
+	tracker := NewOwnershipTracker()
+
+	handle, err := tracker.Track(
+		"internal-sram",
+		"kernel",
+		512,
+		16,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tracker.Release(handle, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tracker.Release(handle, "kernel"); !errors.Is(err, ErrDoubleFree) {
+		t.Fatalf("expected ErrDoubleFree, got %v", err)
+	}
+}
+
+func TestOwnershipActiveCount(t *testing.T) {
+	tracker := NewOwnershipTracker()
+
+	first, err := tracker.Track("internal-sram", "kernel", 128, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = tracker.Track("internal-sram", "shell", 256, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if tracker.ActiveCount() != 2 {
+		t.Fatal("expected two active allocations")
+	}
+
+	if err := tracker.Release(first, "kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	if tracker.ActiveCount() != 1 {
+		t.Fatal("expected one active allocation")
+	}
+}
