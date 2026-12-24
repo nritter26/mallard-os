@@ -324,3 +324,104 @@ func TestBorrowStats(t *testing.T) {
 		t.Fatal("expected all borrow metadata records to be free")
 	}
 }
+
+func TestBorrowCopyRejectsHugeOffset(t *testing.T) {
+	pool, handle := newBorrowTestPool(t, PoolOptions{})
+
+	err := pool.WithReadOnly(handle, "kernel", func(view ReadOnlyView) error {
+		_, err := view.CopyTo(make([]byte, 1), ^uintptr(0))
+		if !errors.Is(err, ErrBorrowBounds) {
+			t.Fatalf("expected ErrBorrowBounds, got %v", err)
+		}
+		return nil
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBorrowZeroLengthCopyAtEnd(t *testing.T) {
+	pool, handle := newBorrowTestPool(t, PoolOptions{})
+
+	err := pool.WithReadOnly(handle, "kernel", func(view ReadOnlyView) error {
+		n, err := view.CopyTo(nil, 256)
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			t.Fatalf("expected 0 bytes copied, got %d", n)
+		}
+		return nil
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolCloseWhileAllocated(t *testing.T) {
+	pool, _ := newBorrowTestPool(t, PoolOptions{})
+
+	if err := pool.Close(); !errors.Is(err, ErrPoolInUse) {
+		t.Fatalf("expected ErrPoolInUse, got %v", err)
+	}
+}
+
+func TestPoolCloseWhileBorrowed(t *testing.T) {
+	pool, handle := newBorrowTestPool(t, PoolOptions{})
+
+	err := pool.WithReadOnly(handle, "kernel", func(view ReadOnlyView) error {
+		return pool.Close()
+	})
+
+	if !errors.Is(err, ErrPoolInUse) {
+		t.Fatalf("expected ErrPoolInUse, got %v", err)
+	}
+
+	if err := pool.Release(handle, "kernel"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+
+	if err := pool.Close(); err != nil {
+		t.Fatalf("close after release: %v", err)
+	}
+}
+
+func TestBorrowConcurrentReaders(t *testing.T) {
+	pool, handle := newBorrowTestPool(t, PoolOptions{})
+
+	const readers = 8
+
+	start := make(chan struct{})
+	results := make(chan error, readers)
+
+	for i := 0; i < readers; i++ {
+		go func() {
+			<-start
+
+			results <- pool.WithReadOnly(
+				handle,
+				"kernel",
+				func(view ReadOnlyView) error {
+					_, err := view.ReadAt(0)
+					return err
+				},
+			)
+		}()
+	}
+
+	close(start)
+
+	for i := 0; i < readers; i++ {
+		if err := <-results; err != nil {
+			t.Fatalf("reader failed: %v", err)
+		}
+	}
+
+	stats := pool.Stats()
+
+	if stats.ActiveBorrows != 0 {
+		t.Fatalf("expected zero active borrows, got %d", stats.ActiveBorrows)
+	}
+}

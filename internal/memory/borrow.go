@@ -179,15 +179,47 @@ func (p *Pool) endBorrow(slot, generation uint32) {
 	allocationGeneration := borrow.allocationGeneration
 	mode := borrow.mode
 
-	if int(allocationSlot) >= len(p.records) {
-		return
+	// Validate the allocation reference before modifying its counters
+	valid := int(allocationSlot) < len(p.records)
+
+	var record *allocationRecord
+
+	if valid {
+		record = &p.records[allocationSlot]
+
+		valid = record.active &&
+		record.generation == allocationGeneration &&
+		record.activeBorrows > 0
 	}
 
-	record := &p.records[allocationSlot]
+	if valid {
+		valid = p.stats.ActiveBorrows > 0 &&
+		p.stats.FreeBorrowRecords < p.stats.BorrowCapacity
+	}
 
-	if !record.active ||
-		record.generation != allocationGeneration ||
-		record.activeBorrows == 0 {
+	if valid {
+		switch mode {
+			case borrowReadOnly:
+				valid = record.readBorrows > 0
+			case borrowReadWrite:
+				valid = record.writeBorrow
+			default:
+				valid = false
+		}
+	}
+
+	// Retire inconsistent metadata rather than making it reusable
+	if !valid {
+		borrow.active = false
+		borrow.retired = true
+		borrow.mode = 0
+		borrow.allocationSlot = 0
+		borrow.allocationGeneration = 0
+
+		if p.stats.ActiveBorrows > 0 {
+			p.stats.ActiveBorrows--
+		}
+
 		return
 	}
 
@@ -365,9 +397,13 @@ func (v ReadOnlyView) CopyTo(dst []byte, offset uintptr) (int, error) {
 	record.accessMu.RLock()
 	defer record.accessMu.RUnlock()
 
+	if offset > uintptr(len(data)) {
+		return 0, ErrBorrowBounds
+	}
+
 	start := int(offset)
 
-	if start > len(data) || len(dst) > len(data)-start {
+	if len(dst) > len(data)-start {
 		return 0, ErrBorrowBounds
 	}
 
@@ -451,9 +487,13 @@ func (v MutableView) CopyTo(dst []byte, offset uintptr) (int, error) {
 	record.accessMu.RLock()
 	defer record.accessMu.RUnlock()
 
+	if offset > uintptr(len(data)) {
+		return 0, ErrBorrowBounds
+	}
+
 	start := int(offset)
 
-	if start > len(data) || len(dst) > len(data)-start {
+	if len(dst) > len(data)-start {
 		return 0, ErrBorrowBounds
 	}
 
@@ -475,9 +515,13 @@ func (v MutableView) CopyFrom(src []byte, offset uintptr) (int, error) {
 	record.accessMu.Lock()
 	defer record.accessMu.Unlock()
 
+	if offset > uintptr(len(data)) {
+		return 0, ErrBorrowBounds
+	}
+
 	start := int(offset)
 
-	if start > len(data) || len(src) > len(data)-start {
+	if len(src) > len(data)-start {
 		return 0, ErrBorrowBounds
 	}
 
