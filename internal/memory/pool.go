@@ -7,10 +7,12 @@ import (
 )
 
 var (
-	ErrPoolEmpty       = errors.New("memory pool exhausted")
-	ErrInvalidPool     = errors.New("invalid memory pool configuration")
-	ErrPoolClosed      = errors.New("memory pool is closed")
-	ErrHandleNotInPool = errors.New("allocation does not belong to this pool")
+	ErrPoolEmpty        = errors.New("memory pool exhausted")
+	ErrInvalidPool      = errors.New("invalid memory pool configuration")
+	ErrPoolClosed       = errors.New("memory pool is closed")
+	ErrHandleNotInPool  = errors.New("allocation does not belong to this pool")
+	ErrMemoryCorruption = errors.New("memory corruption detected")
+	ErrPoolQuarantined  = errors.New("memory pool has quarantined blocks")
 )
 
 type PoolStats struct {
@@ -32,6 +34,9 @@ type PoolStats struct {
 	ActiveBorrows     uint64
 	PeakBorrows       uint64
 	BorrowFailures    uint64
+
+	QuarantinedBlocks uint64
+	CorruptionEvents  uint64
 }
 
 type allocationRecord struct {
@@ -64,21 +69,33 @@ type Pool struct {
 
 	stats  PoolStats
 	closed bool
+
+	poisoned    []uint64
+	quarantined []uint64
+
+	debugPoison   bool
+	poisonPattern byte
 }
 
-// PoolOptions configures fixed capacity pool metadata
-// PoolOptions configures fixed-capacity pool metadata.
+// PoolOptions configures fixed-capacity pool metadata
 type PoolOptions struct {
-	// MaxAllocations limits simultaneous allocations.
-	// Zero defaults to the number of physical blocks.
+	// MaxAllocations limits simultaneous allocations
+	// Zero defaults to the number of physical blocks
 	MaxAllocations uint32
 
-	// MaxBorrows limits simultaneous borrow scopes.
-	// Zero defaults to MaxAllocations.
+	// MaxBorrows limits simultaneous borrow scopes
+	// Zero defaults to MaxAllocations
 	MaxBorrows uint32
+
+	// DebugPoison enables released-memory poisoning and corruption detection
+	DebugPoison bool
+
+	// PoisonPattern is the byte used to poison released blocks
+	// Zero defaults to 0xDD when DebugPoison is enabled
+	PoisonPattern byte
 }
 
-// NewPool preserves the original constructor API.
+// NewPool preserves the original constructor API
 func NewPool(
 	name string,
 	backing []byte,
@@ -108,7 +125,7 @@ func NewPool(
 	)
 }
 
-// NewPoolWithOptions creates a fixed-capacity memory pool.
+// NewPoolWithOptions creates a fixed-capacity memory pool
 func NewPoolWithOptions(
 	name string,
 	backing []byte,
@@ -142,7 +159,7 @@ func NewPoolWithOptions(
 		return nil, ErrInvalidPool
 	}
 
-	// Block indexes are uint32 throughout the allocator.
+	// Block indexes are uint32 throughout the allocator
 	if uint64(blockCount) > uint64(^uint32(0)) {
 		return nil, ErrInvalidPool
 	}
@@ -173,6 +190,11 @@ func NewPoolWithOptions(
 
 	bitmapWords := (blockCount + 63) / 64
 
+	poisonPattern := options.PoisonPattern
+	if options.DebugPoison && poisonPattern == 0 {
+		poisonPattern = 0xDD
+	}
+
 	p := &Pool{
 		name:      name,
 		backing:   backing,
@@ -183,6 +205,12 @@ func NewPoolWithOptions(
 		bitmap:  make([]uint64, int(bitmapWords)),
 		records: make([]allocationRecord, int(capacity)),
 		borrows: make([]borrowRecord, int(borrowCapacity)),
+
+		poisoned:    make([]uint64, int(bitmapWords)),
+		quarantined: make([]uint64, int(bitmapWords)),
+
+		debugPoison:   options.DebugPoison,
+		poisonPattern: poisonPattern,
 	}
 
 	p.stats = PoolStats{
@@ -211,7 +239,12 @@ func (p *Pool) Allocate(owner string) (Handle, error) {
 		return Handle{}, ErrPoolClosed
 	}
 
-	block, found := p.findFreeBlock()
+	block, found, err := p.findFreeBlock()
+	if err != nil {
+		p.stats.Failures++
+		return Handle{}, err
+	}
+
 	if !found {
 		p.stats.Failures++
 		return Handle{}, ErrPoolEmpty
@@ -240,6 +273,9 @@ func (p *Pool) Allocate(owner string) (Handle, error) {
 		p.stats.MetadataFailures++
 		return Handle{}, ErrMetadataExhausted
 	}
+
+	// Metadata is secured. The verified block can now be reused
+	bitmapSet(p.poisoned, block, false)
 
 	record := &p.records[slot]
 	record.generation++
@@ -289,7 +325,7 @@ func (p *Pool) Release(handle Handle, owner string) error {
 	if record.activeBorrows != 0 {
 		return ErrBorrowActive
 	}
-
+	p.poisonBlock(record.block)
 	p.setBlock(record.block, false)
 
 	record.active = false
@@ -302,44 +338,6 @@ func (p *Pool) Release(handle Handle, owner string) error {
 
 	return nil
 }
-
-// WithBytes provides temporary access to an allocation
-// The pool lock remains held during the callback to prevent concurrent
-// release or reuse. The callback must not retain the slice or call
-// methods on this pool, as doing so can cause use-after-release or deadlock
-// func (p *Pool) WithBytes(
-// 	handle Handle,
-// 	owner string,
-// 	fn func([]byte) error,
-// ) error {
-// 	if fn == nil {
-// 		return ErrInvalidPool
-// 	}
-//
-// 	p.mu.Lock()
-// 	defer p.mu.Unlock()
-//
-// 	if p.closed {
-// 		return ErrPoolClosed
-// 	}
-//
-// 	record, err := p.getRecord(handle)
-// 	if err != nil {
-// 		return err
-// 	}
-//
-// 	if !record.active {
-// 		return ErrUseAfterRelease
-// 	}
-// 	if record.owner != owner {
-// 		return ErrWrongOwner
-// 	}
-//
-// 	start := p.offset + uintptr(record.block)*p.blockSize
-// 	end := start + p.blockSize
-//
-// 	return fn(p.backing[int(start):int(end)])
-// }
 
 func (p *Pool) getRecord(handle Handle) (*allocationRecord, error) {
 	if handle.pool != p || handle.generation == 0 {
@@ -358,25 +356,54 @@ func (p *Pool) getRecord(handle Handle) (*allocationRecord, error) {
 	return record, nil
 }
 
-func (p *Pool) findFreeBlock() (uint32, bool) {
+func (p *Pool) findFreeBlock() (uint32, bool, error) {
 	for wordIndex, word := range p.bitmap {
-		if word == ^uint64(0) {
-			continue
-		}
-
 		for bit := uint32(0); bit < 64; bit++ {
 			block := uint64(wordIndex)*64 + uint64(bit)
+
 			if block >= p.stats.TotalBlocks {
 				break
 			}
 
-			if word&(uint64(1)<<bit) == 0 {
-				return uint32(block), true
+			mask := uint64(1) << bit
+
+			// Allocated blocks are unavailable
+			if word&mask != 0 {
+				continue
 			}
+
+			blockIndex := uint32(block)
+
+			// Quarantined blocks must never be reused
+			if bitmapHas(p.quarantined, blockIndex) {
+				continue
+			}
+
+			// Verify previously released memory before reuse
+			if !p.verifyPoison(blockIndex) {
+				bitmapSet(p.poisoned, blockIndex, false)
+				bitmapSet(p.quarantined, blockIndex, true)
+
+				p.stats.FreeBlocks--
+				p.stats.QuarantinedBlocks++
+				p.stats.CorruptionEvents++
+
+				return 0, false, ErrMemoryCorruption
+			}
+
+			return blockIndex, true, nil
 		}
 	}
 
-	return 0, false
+	if p.stats.FreeBlocks == 0 {
+		if p.stats.QuarantinedBlocks > 0 {
+			return 0, false, ErrPoolQuarantined
+		}
+
+		return 0, false, ErrPoolEmpty
+	}
+
+	return 0, false, nil
 }
 
 func (p *Pool) setBlock(block uint32, allocated bool) {
@@ -389,6 +416,66 @@ func (p *Pool) setBlock(block uint32, allocated bool) {
 	} else {
 		p.bitmap[word] &^= mask
 	}
+}
+
+func bitmapHas(bitmap []uint64, block uint32) bool {
+	word := block / 64
+	bit := block % 64
+
+	if int(word) >= len(bitmap) {
+		return false
+	}
+
+	return bitmap[word]&(uint64(1)<<bit) != 0
+}
+
+func bitmapSet(bitmap []uint64, block uint32, value bool) {
+	word := block / 64
+	bit := block % 64
+	mask := uint64(1) << bit
+
+	if value {
+		bitmap[word] |= mask
+	} else {
+		bitmap[word] &^= mask
+	}
+}
+
+func (p *Pool) blockBytes(block uint32) []byte {
+	start := p.offset + uintptr(block)*p.blockSize
+	end := start + p.blockSize
+
+	return p.backing[int(start):int(end)]
+}
+
+func (p *Pool) poisonBlock(block uint32) {
+	if !p.debugPoison {
+		return
+	}
+
+	data := p.blockBytes(block)
+
+	for i := range data {
+		data[i] = p.poisonPattern
+	}
+
+	bitmapSet(p.poisoned, block, true)
+}
+
+func (p *Pool) verifyPoison(block uint32) bool {
+	if !bitmapHas(p.poisoned, block) {
+		return true
+	}
+
+	data := p.blockBytes(block)
+
+	for i := range data {
+		if data[i] != p.poisonPattern {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (p *Pool) Stats() PoolStats {
