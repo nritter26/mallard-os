@@ -26,6 +26,12 @@ type PoolStats struct {
 	MetadataCapacity    uint64
 	FreeMetadataRecords uint64
 	MetadataFailures    uint64
+
+	BorrowCapacity    uint64
+	FreeBorrowRecords uint64
+	ActiveBorrows     uint64
+	PeakBorrows       uint64
+	BorrowFailures    uint64
 }
 
 type allocationRecord struct {
@@ -34,6 +40,13 @@ type allocationRecord struct {
 	generation uint32
 	active     bool
 	retired    bool
+
+	// Protects concurrent operations through a mutable view
+	accessMu sync.RWMutex
+
+	activeBorrows uint32
+	readBorrows   uint32
+	writeBorrow   bool
 }
 
 type Pool struct {
@@ -47,24 +60,61 @@ type Pool struct {
 
 	bitmap  []uint64
 	records []allocationRecord
+	borrows []borrowRecord
 
 	stats  PoolStats
 	closed bool
 }
 
-// NewPool creates a fixed-capacity memory pool
-//
-// maxAllocations optionally sets the maximum number of simultaneous
-// allocation records. If omitted, it defaults to the number of blocks
-//
-// All metadata is allocated during initialization, not during Allocate
-// or Release
+// PoolOptions configures fixed capacity pool metadata
+// PoolOptions configures fixed-capacity pool metadata.
+type PoolOptions struct {
+	// MaxAllocations limits simultaneous allocations.
+	// Zero defaults to the number of physical blocks.
+	MaxAllocations uint32
+
+	// MaxBorrows limits simultaneous borrow scopes.
+	// Zero defaults to MaxAllocations.
+	MaxBorrows uint32
+}
+
+// NewPool preserves the original constructor API.
 func NewPool(
 	name string,
 	backing []byte,
 	blockSize uintptr,
 	alignment uintptr,
 	maxAllocations ...uint32,
+) (*Pool, error) {
+	if len(maxAllocations) > 1 {
+		return nil, ErrInvalidMetadataCapacity
+	}
+
+	options := PoolOptions{}
+
+	if len(maxAllocations) == 1 {
+		if maxAllocations[0] == 0 {
+			return nil, ErrInvalidMetadataCapacity
+		}
+		options.MaxAllocations = maxAllocations[0]
+	}
+
+	return NewPoolWithOptions(
+		name,
+		backing,
+		blockSize,
+		alignment,
+		options,
+	)
+}
+
+// NewPoolWithOptions creates a fixed-capacity memory pool.
+func NewPoolWithOptions(
+	name string,
+	backing []byte,
+	blockSize uintptr,
+	alignment uintptr,
+	options PoolOptions,
 ) (*Pool, error) {
 	if name == "" || len(backing) == 0 || blockSize == 0 {
 		return nil, ErrInvalidPool
@@ -92,17 +142,33 @@ func NewPool(
 		return nil, ErrInvalidPool
 	}
 
+	// Block indexes are uint32 throughout the allocator.
+	if uint64(blockCount) > uint64(^uint32(0)) {
+		return nil, ErrInvalidPool
+	}
+
 	capacity := uint64(blockCount)
 
-	if len(maxAllocations) > 1 {
-		return nil, ErrInvalidMetadataCapacity
-	}
-	if len(maxAllocations) == 1 {
-		if maxAllocations[0] == 0 ||
-			uint64(maxAllocations[0]) > capacity {
+	if options.MaxAllocations != 0 {
+		if uint64(options.MaxAllocations) > capacity {
 			return nil, ErrInvalidMetadataCapacity
 		}
-		capacity = uint64(maxAllocations[0])
+		capacity = uint64(options.MaxAllocations)
+	}
+
+	maxInt := uint64(^uint(0) >> 1)
+	if capacity > maxInt {
+		return nil, ErrInvalidMetadataCapacity
+	}
+
+	borrowCapacity := capacity
+
+	if options.MaxBorrows != 0 {
+		borrowCapacity = uint64(options.MaxBorrows)
+	}
+
+	if borrowCapacity == 0 || borrowCapacity > maxInt {
+		return nil, ErrInvalidBorrowCapacity
 	}
 
 	bitmapWords := (blockCount + 63) / 64
@@ -113,8 +179,10 @@ func NewPool(
 		offset:    offset,
 		blockSize: blockSize,
 		alignment: alignment,
-		bitmap:    make([]uint64, int(bitmapWords)),
-		records:   make([]allocationRecord, int(capacity)),
+
+		bitmap:  make([]uint64, int(bitmapWords)),
+		records: make([]allocationRecord, int(capacity)),
+		borrows: make([]borrowRecord, int(borrowCapacity)),
 	}
 
 	p.stats = PoolStats{
@@ -124,6 +192,8 @@ func NewPool(
 		FreeBlocks:          uint64(blockCount),
 		MetadataCapacity:    capacity,
 		FreeMetadataRecords: capacity,
+		BorrowCapacity:      borrowCapacity,
+		FreeBorrowRecords:   borrowCapacity,
 	}
 
 	return p, nil
@@ -216,6 +286,10 @@ func (p *Pool) Release(handle Handle, owner string) error {
 		return ErrWrongOwner
 	}
 
+	if record.activeBorrows != 0 {
+		return ErrBorrowActive
+	}
+
 	p.setBlock(record.block, false)
 
 	record.active = false
@@ -233,39 +307,39 @@ func (p *Pool) Release(handle Handle, owner string) error {
 // The pool lock remains held during the callback to prevent concurrent
 // release or reuse. The callback must not retain the slice or call
 // methods on this pool, as doing so can cause use-after-release or deadlock
-func (p *Pool) WithBytes(
-	handle Handle,
-	owner string,
-	fn func([]byte) error,
-) error {
-	if fn == nil {
-		return ErrInvalidPool
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.closed {
-		return ErrPoolClosed
-	}
-
-	record, err := p.getRecord(handle)
-	if err != nil {
-		return err
-	}
-
-	if !record.active {
-		return ErrUseAfterRelease
-	}
-	if record.owner != owner {
-		return ErrWrongOwner
-	}
-
-	start := p.offset + uintptr(record.block)*p.blockSize
-	end := start + p.blockSize
-
-	return fn(p.backing[int(start):int(end)])
-}
+// func (p *Pool) WithBytes(
+// 	handle Handle,
+// 	owner string,
+// 	fn func([]byte) error,
+// ) error {
+// 	if fn == nil {
+// 		return ErrInvalidPool
+// 	}
+//
+// 	p.mu.Lock()
+// 	defer p.mu.Unlock()
+//
+// 	if p.closed {
+// 		return ErrPoolClosed
+// 	}
+//
+// 	record, err := p.getRecord(handle)
+// 	if err != nil {
+// 		return err
+// 	}
+//
+// 	if !record.active {
+// 		return ErrUseAfterRelease
+// 	}
+// 	if record.owner != owner {
+// 		return ErrWrongOwner
+// 	}
+//
+// 	start := p.offset + uintptr(record.block)*p.blockSize
+// 	end := start + p.blockSize
+//
+// 	return fn(p.backing[int(start):int(end)])
+// }
 
 func (p *Pool) getRecord(handle Handle) (*allocationRecord, error) {
 	if handle.pool != p || handle.generation == 0 {
