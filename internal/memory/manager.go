@@ -6,9 +6,14 @@ import (
 )
 
 var (
-	ErrEmptyRegionName       = errors.New("memory region name cannot be empty")
-	ErrDuplicateRegion       = errors.New("memory region already registered")
-	ErrInvalidRegionCapacity = errors.New("available memory exceeds total capacity")
+	ErrEmptyRegionName          = errors.New("memory region name cannot be empty")
+	ErrDuplicateRegion          = errors.New("memory region already registered")
+	ErrInvalidRegionCapacity    = errors.New("available memory exceeds usable capacity")
+	ErrInvalidRegionType        = errors.New("invalid memory region type")
+	ErrInvalidRegionReservation = errors.New("reserved memory exceeds total capacity")
+	ErrInvalidAlignment         = errors.New("alignment must be a power of two")
+	ErrMisalignedBase           = errors.New("region base address does not satisfy alignment")
+	ErrRegionAddressOverflow    = errors.New("memory region address overflows address space")
 )
 
 type Manager struct {
@@ -23,14 +28,14 @@ func NewManager() *Manager {
 	}
 }
 
+// Register validates and registers a memory region
+//
+// Registration does not allocate memory or access the physical address
 func (m *Manager) Register(region Region) error {
-	if region.Name == "" {
-		return ErrEmptyRegionName
+	if err := region.Validate(); err != nil {
+		return err
 	}
 
-	if region.Available > region.Total {
-		return ErrInvalidRegionCapacity
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -44,6 +49,7 @@ func (m *Manager) Register(region Region) error {
 	return nil
 }
 
+// Get returns a registered region
 func (m *Manager) Get(name string) (Region, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -52,6 +58,7 @@ func (m *Manager) Get(name string) (Region, bool) {
 	return region, exists
 }
 
+// List returns registered regions in registration order
 func (m *Manager) List() []Region {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -65,8 +72,17 @@ func (m *Manager) List() []Region {
 	return regions
 }
 
+// Count returns the number of registered regions
+func (m *Manager) Count() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	return len(m.regions)
+}
+
+// Name identifies this subsystem
 func (m *Manager) Name() string {
-	return "Memory Manager"
+	return "Mallard Memory Subsystem"
 }
 
 func (m *Manager) Init() error {
