@@ -14,6 +14,7 @@ var (
 	ErrInvalidAlignment         = errors.New("alignment must be a power of two")
 	ErrMisalignedBase           = errors.New("region base address does not satisfy alignment")
 	ErrRegionAddressOverflow    = errors.New("memory region address overflows address space")
+	ErrPoolInUse                = errors.New("memory pool still has active allocations")
 )
 
 type Manager struct {
